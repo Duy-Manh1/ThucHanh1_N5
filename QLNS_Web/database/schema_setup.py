@@ -2,6 +2,7 @@ import re
 import unicodedata
 
 import db
+from .reporting_history import ensure_reporting_history
 
 
 _KY_MAC_DINH = {
@@ -452,4 +453,5 @@ def ensure_schema():
     db.execute("IF COL_LENGTH('PayrollItem','KPIReviewId') IS NULL ALTER TABLE PayrollItem ADD KPIReviewId BIGINT NULL")
     db.execute(";WITH RankedKpiItems AS (SELECT MaKhoan,TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) AS ReviewId,ROW_NUMBER() OVER(PARTITION BY TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) ORDER BY MaKhoan) AS RowNum FROM PayrollItem WHERE LyDo LIKE N'KPI:%' AND TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) IS NOT NULL) UPDATE p SET KPIReviewId=r.ReviewId FROM PayrollItem p JOIN RankedKpiItems r ON r.MaKhoan=p.MaKhoan WHERE r.RowNum=1 AND p.KPIReviewId IS NULL")
     db.execute("IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('PayrollItem') AND name='UX_PayrollItem_KPIReviewId') CREATE UNIQUE INDEX UX_PayrollItem_KPIReviewId ON PayrollItem(KPIReviewId) WHERE KPIReviewId IS NOT NULL")
+    ensure_reporting_history(db)
 

@@ -4,37 +4,48 @@
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="csrf-token" content="{{ csrf_token() }}">
-        <meta name="theme-color" content="#123c35">
+        <meta name="theme-color" content="#10263c">
         <title>{% block title %}QLNS{% endblock %}</title>
         <link rel="stylesheet"
-              href="{{ url_for('static',filename='css/style.css', v='forest12') }}">
+              href="{{ url_for('static',filename='css/style.css', v='navy-teal1') }}">
+        {% block page_styles %}{% endblock %}
     </head>
     <body>
         {% if session.get("user") %}
             <aside class="sidebar" id="primary-navigation" aria-label="Điều hướng chính">
                 <a class="brand" href="{{ url_for('dashboard.dashboard') }}">
                     <span class="logo" aria-hidden="true">Q</span>
-                    <span class="brand-copy"><strong>QUẢN TRỊ</strong><small>NHÂN SỰ & VẬN HÀNH</small></span>
+                    <span class="brand-copy"><strong>Quản lý nhân sự</strong></span>
                 </a>
                 <nav class="nav-scroll" aria-label="Các trang">
                     {% set role = session.get('user', {}).get('role') %}
                     {% set can_manage_people = role == 'QuanTri' or has_permission('employees.view') %}
-                    <div class="nav-label">TỔNG QUAN</div>
-                    <a class="nav{% if request.endpoint == 'dashboard.dashboard' %} is-active{% endif %}"
-                       href="{{ url_for('dashboard.dashboard') }}"><span class="nav-icon">⌂</span>Dashboard</a>
+                    <div class="nav-shortcuts">
+                        {% macro shortcut(href, icon, label, active) %}
+                            <a class="nav{% if active %} is-active{% endif %}" {% if active %}aria-current="page"{% endif %} href="{{ href }}">
+                                <span class="nav-icon" aria-hidden="true">{{ icon }}</span>{{ label }}
+                            </a>
+                        {% endmacro %}
+                        {{ shortcut(url_for('dashboard.dashboard'), '⌂', 'Tổng quan', request.endpoint == 'dashboard.dashboard') }}
+                        {% if can_manage_people %}
+                            {{ shortcut(url_for('departments.module', key='nhanvien'), '♙', 'Nhân viên', request.path == '/nhanvien') }}
+                        {% endif %}
+                        {{ shortcut(url_for('attendance.chamcong'), '◷', 'Chấm công', request.endpoint == 'attendance.chamcong') }}
+                        {% if has_permission('payroll.view') %}
+                            {{ shortcut(url_for('payroll.luong'), '＄', 'Bảng lương', request.endpoint == 'payroll.luong') }}
+                        {% endif %}
+                        {% if role == 'QuanTri' or has_permission('reports.hr') or has_permission('self.attendance') or has_permission('self.leave') or has_permission('self.payroll') %}
+                            {{ shortcut(url_for('reports.baocao'), '▥', 'Báo cáo', request.endpoint == 'reports.baocao') }}
+                        {% endif %}
+                    </div>
                     {% if not admin and session.get("user", {}).get("manv") %}
                         <div class="nav-label">TÀI KHOẢN CỦA TÔI</div>
                         <a class="nav{% if request.endpoint == 'employees.employee_self_profile' %} is-active{% endif %}"
                            href="{{ url_for('employees.employee_self_profile') }}"><span class="nav-icon">♙</span>Hồ sơ cá nhân</a>
                     {% endif %}
-                    {% if can_manage_people %}
-                        <div class="nav-label">NHÂN VIÊN</div>
-                        <a class="nav{% if request.path == '/nhanvien' %} is-active{% endif %}"
-                           href="{{ url_for('departments.module',key='nhanvien') }}"><span class="nav-icon">♙</span>Hồ sơ nhân viên</a>
-                        {% if not admin and session.get("user", {}).get("manv") %}
-                            <a class="nav{% if request.endpoint == 'employees.employee_records' %} is-active{% endif %}"
-                               href="{{ url_for('employees.employee_records',manv=session.get('user',{}).get('manv')) }}"><span class="nav-icon">▤</span>Hồ sơ điện tử của tôi</a>
-                        {% endif %}
+                    {% if can_manage_people and not admin and session.get("user", {}).get("manv") %}
+                        <a class="nav{% if request.endpoint == 'employees.employee_records' %} is-active{% endif %}"
+                           href="{{ url_for('employees.employee_records',manv=session.get('user',{}).get('manv')) }}"><span class="nav-icon">▤</span>Hồ sơ điện tử của tôi</a>
                     {% endif %}
                     {% if admin or has_permission("employees.view") %}
                         <div class="nav-label">PHÒNG BAN / CHỨC VỤ</div>
@@ -54,8 +65,6 @@
                         {% endif %}
                     {% endif %}
                     <div class="nav-label">CHẤM CÔNG</div>
-                    <a class="nav{% if request.endpoint == 'attendance.chamcong' %} is-active{% endif %}"
-                       href="{{ url_for('attendance.chamcong') }}"><span class="nav-icon">◷</span>Chấm công và lịch sử</a>
                     <a class="nav{% if request.endpoint == 'attendance.workforce_shifts' %} is-active{% endif %}"
                        href="{{ url_for('attendance.workforce_shifts') }}"><span class="nav-icon">◴</span>Ca làm việc</a>
                     <a class="nav{% if request.endpoint == 'attendance.overtime_requests' %} is-active{% endif %}"
@@ -76,18 +85,9 @@
                         <a class="nav{% if request.endpoint == 'kpi.dashboard' %} is-active{% endif %}"
                            href="{{ url_for('kpi.dashboard') }}"><span class="nav-icon">◎</span>KPI & thưởng</a>
                     {% endif %}
-                    {% if has_permission("payroll.view") %}
-                        <a class="nav{% if request.endpoint == 'payroll.luong' %} is-active{% endif %}"
-                           href="{{ url_for('payroll.luong') }}"><span class="nav-icon">＄</span>Bảng lương</a>
-                    {% endif %}
                     {% if role != "QuanTri" and session.get("user", {}).get("manv") %}
                         <a class="nav{% if request.endpoint == 'payroll.my_salary_slip' %} is-active{% endif %}"
                            href="{{ url_for('payroll.my_salary_slip') }}"><span class="nav-icon">＄</span>Phiếu lương của tôi</a>
-                    {% endif %}
-                    {% if role == "QuanTri" or has_permission("reports.hr") or has_permission("self.attendance") or has_permission("self.leave") or has_permission("self.payroll") %}
-                        <div class="nav-label">BÁO CÁO</div>
-                        <a class="nav{% if request.endpoint == 'reports.baocao' %} is-active{% endif %}"
-                           href="{{ url_for('reports.baocao') }}"><span class="nav-icon">▥</span>Báo cáo</a>
                     {% endif %}
                     {% if role == "QuanTri" %}
                         <div class="nav-label">QUẢN TRỊ HỆ THỐNG</div>
@@ -129,15 +129,7 @@
                         <span></span><span></span><span></span>
                     </button>
                     <div class="topbar-greeting">
-                        <span class="eyebrow">KHÔNG GIAN LÀM VIỆC</span>
-                        <div class="top-title">Xin chào, {{ session.user.user }} <span aria-hidden="true">✳</span></div>
-                    </div>
-                    <div class="top-actions">
-                        <span class="status-dot"></span>
-                        <span>Hệ thống đang hoạt động</span>
-                        <a href="{{ url_for('accounts.change_password') }}">
-                            Đổi mật khẩu <span aria-hidden="true">↗</span>
-                        </a>
+                        <div class="top-title">Xin chào, {{ session.user.user }}</div>
                     </div>
                 </header>
                 <section class="page">
@@ -149,6 +141,7 @@
                 </section>
                 <footer>
                     <span>QLNS</span> · Hệ thống quản lý nhân sự <span class="footer-year">2026</span>
+                    <a href="{{ url_for('accounts.change_password') }}">Đổi mật khẩu</a>
                 </footer>
             </main>
         {% else %}

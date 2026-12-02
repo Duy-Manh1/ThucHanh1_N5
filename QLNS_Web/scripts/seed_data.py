@@ -3,9 +3,14 @@ Chạy sau setup_db.py:   python seed_sample.py
 An toàn khi chạy lại: nhân viên đã có (trùng số CCCD mẫu) sẽ được bỏ qua.
 Toàn bộ họ tên, CCCD, SĐT bên dưới là dữ liệu giả, có thể xóa trong mục Nhân viên."""
 
+import argparse
+import secrets
 from datetime import date, timedelta
 
-import db
+from database import db
+from services.employee_service import create_employee
+from utils.auth import hash_password
+from utils.permissions import ROLE_ID_BY_CODE
 
 T = date.today()
 # (Họ tên, ngày sinh, giới tính, địa chỉ, SĐT, email, CCCD, ngày vào làm, phòng ban, chức vụ, lương cơ bản)
@@ -156,20 +161,53 @@ CONTRACTS = [
 ]
 
 
+def seed_demo_accounts():
+    employee_id = db.scalar("SELECT MaNV FROM NhanVien WHERE CCCD=?", (EMPLOYEES[0][6],))
+    if employee_id is None:
+        raise RuntimeError("Hãy nạp nhân viên mẫu trước khi tạo tài khoản demo.")
+    accounts = (
+        ("demo_hr", "HR_ACCOUNTANT", None),
+        ("demo_employee", "EMPLOYEE", employee_id),
+    )
+    for username, role, linked_id in accounts:
+        with db.transaction() as tx:
+            exists = tx.scalar(
+                "SELECT 1 FROM TaiKhoan WITH (UPDLOCK,HOLDLOCK) WHERE TenDangNhap=?", (username,)
+            )
+            if not exists:
+                password = secrets.token_urlsafe(18)
+                tx.execute(
+                    "INSERT INTO TaiKhoan(TenDangNhap,MatKhau,MaVaiTro,MaNV) VALUES(?,?,?,?)",
+                    (username, hash_password(password), ROLE_ID_BY_CODE[role], linked_id),
+                )
+        if exists:
+            print(f"Tài khoản {username} đã tồn tại. Giữ nguyên mật khẩu.")
+        else:
+            print(f"Tài khoản demo: {username} / {password}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Nạp dữ liệu giả lập cho database demo QLNS.")
+    parser.add_argument("--demo-accounts", action="store_true", help="Tạo hai tài khoản demo với mật khẩu ngẫu nhiên.")
+    args = parser.parse_args()
     pb = {r[1]: r[0] for r in db.query("SELECT MaPB,TenPB FROM PhongBan")[1]}
     cv = {r[1]: r[0] for r in db.query("SELECT MaCV,TenCV FROM ChucVu")[1]}
     if not pb or not cv:
         print("Chưa có phòng ban/chức vụ. Hãy chạy setup_db.py trước.")
         return
+    for department in sorted({employee[8] for employee in EMPLOYEES} - pb.keys()):
+        pb[department] = db.scalar(
+            "INSERT INTO PhongBan(TenPB) OUTPUT INSERTED.MaPB VALUES(?)", (department,)
+        )
     added = 0
     for ten, ns, gt, dc, sdt, mail, cccd, vao, p, c, luong in EMPLOYEES:
         if db.scalar("SELECT COUNT(*) FROM NhanVien WHERE CCCD=?", (cccd,)):
             continue
-        db.execute(
-            "INSERT INTO NhanVien(HoTen,NgaySinh,GioiTinh,DiaChi,SDT,Email,CCCD,NgayVaoLam,MaPB,MaCV,LuongCoBan) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (ten, ns, gt, dc, sdt, mail, cccd, vao, pb.get(p), cv.get(c), luong),
+        create_employee(
+            "sample", str(cccd),
+            dict(HoTen=ten, NgaySinh=ns, GioiTinh=gt, DiaChi=dc, SDT=sdt, Email=mail,
+                 CCCD=cccd, NgayVaoLam=vao, MaPB=pb.get(p), MaCV=cv.get(c), LuongCoBan=luong),
+            "system",
         )
         added += 1
     ct = 0
@@ -188,6 +226,8 @@ def main():
         )
         ct += 1
     print(f"Đã thêm {added} nhân viên mẫu và {ct} hợp đồng mẫu.")
+    if args.demo_accounts:
+        seed_demo_accounts()
 
 
 if __name__ == "__main__":

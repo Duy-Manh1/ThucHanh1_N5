@@ -1,4 +1,4 @@
-"""Tạo database SQL Server và schema nền cho 8 phân hệ HR."""
+"""Tạo database SQL Server và schema nền cho 9 phân hệ HR."""
 
 import os
 import re
@@ -189,7 +189,7 @@ def main():
     _provision_core_schema()
     _seed_defaults()
     finish_migration(db)
-    print(f"Database {DATABASE} đã sẵn sàng cho 8 phân hệ.")
+    print(f"Database {DATABASE} đã sẵn sàng cho 9 phân hệ.")
 
 
 if __name__ == "__main__":

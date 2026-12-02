@@ -1,6 +1,6 @@
 """Helpers for explicit, out-of-band SQL Server schema upgrades."""
 
-CURRENT_SCHEMA_VERSION = "2026.11.26.4"
+CURRENT_SCHEMA_VERSION = "2026.12.01.1"
 
 
 def begin_migration(db, version=CURRENT_SCHEMA_VERSION):

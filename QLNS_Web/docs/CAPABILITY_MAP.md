@@ -18,7 +18,7 @@
 | KPI & thưởng hiệu suất | Thiết lập chỉ tiêu, gán theo phòng ban/cá nhân, nhập kết quả, chấm điểm, xác nhận và chuyển thưởng sang lương |
 | Thống kê và báo cáo | Tổng hợp nhân sự/công/phép/lương, biểu đồ và xuất CSV/Excel/PDF |
 
-**Dashboard:** chỉ hiển thị chỉ số tổng quan và liên kết nhanh tới các chức năng; không được tính là chức năng độc lập trong tổng số tám.
+**Dashboard:** chỉ hiển thị chỉ số tổng quan và liên kết nhanh tới các chức năng; phục vụ chín phân hệ trên.
 
 ## Quy tắc dữ liệu
 
