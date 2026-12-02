@@ -1,0 +1,7 @@
+{% macro money(value) -%}
+    {{ '{:,.0f}'.format(value).replace(',', '.') }} ₫
+{%- endmacro %}
+
+{% macro percent(value) -%}
+    {{ '{:.2f}'.format(value).replace('.', ',') }}%
+{%- endmacro %}

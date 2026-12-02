@@ -32,7 +32,7 @@ Hồ sơ nhân viên được tạo qua employee_profiles.create_employee() vớ
 ## 3. Cài đặt và chạy trên Windows
 Mở PowerShell tại thư mục dự án:
 ```powershell
-Set-Location 'C:\Users\MANH\Downloads\QLNS_Web'
+# Mở PowerShell tại thư mục QLNS_Web đã giải nén.
 python -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -93,7 +93,7 @@ $env:TWILIO_FROM = "+1..."
 & .\.venv\Scripts\python.exe app.py
 ```
 
-## 4. Tám chức năng chính
+## 4. Chín phân hệ
 
 1. **Tài khoản và phân quyền** — đăng nhập, đổi mật khẩu, tạo/quản lý tài khoản, gán vai trò và kiểm soát quyền truy cập.
 2. **Quản lý phòng ban** — đơn vị, phòng ban, chức vụ, vị trí công việc, sơ đồ tổ chức và điều chuyển.
@@ -102,9 +102,10 @@ $env:TWILIO_FROM = "+1..."
 5. **Quản lý chấm công** — ghi nhận vào/ra, đối soát, ca làm việc và yêu cầu tăng ca.
 6. **Quản lý nghỉ phép** — gửi/duyệt đơn, kiểm tra trùng lịch, lịch làm việc và theo dõi quỹ phép.
 7. **Quản lý tiền lương** — tính lương từ nhân viên, công, nghỉ và tăng ca; điều chỉnh, duyệt, khóa kỳ và phiếu lương.
-8. **Thống kê và báo cáo** — tổng hợp theo kỳ, biểu đồ và xuất CSV/Excel/PDF theo quyền.
+8. **KPI và thưởng hiệu suất** — thiết lập chỉ tiêu, giao theo kỳ, chấm điểm, xác nhận và chuyển thưởng vào bảng lương.
+9. **Thống kê và báo cáo** — tổng hợp theo kỳ, biểu đồ và xuất CSV/Excel/PDF theo quyền.
 
-**Dashboard** là trang tổng quan dùng chung, không tính là chức năng thứ 9. Nhật ký kiểm toán, xuất tệp và các tiện ích dùng chung phục vụ tám chức năng trên. Hồ sơ nhân viên vẫn là nguồn dữ liệu chuẩn liên kết bằng MaNV.
+**Dashboard** là trang tổng quan dùng chung. Nhật ký kiểm toán và các tiện ích xuất tệp phục vụ các phân hệ. Hồ sơ nhân viên vẫn là nguồn dữ liệu chuẩn liên kết bằng MaNV.
 
 ### Employee Master Profile — mã nhân viên dùng chung
 
@@ -196,12 +197,19 @@ Hợp đồng mới và nội dung do AI tạo được lưu là **Bản nháp**
 
 Quản trị viên xem và tải mọi tài liệu. Tài khoản nhân viên chỉ xem hợp đồng và tệp chính thức đã ký thuộc hồ sơ của chính mình; bản nháp AI và tài liệu chưa ký bị chặn. Các tệp cũ trước khi có phân loại được xếp thành bản nháp AI để an toàn; muốn nhân viên xem, quản trị viên cần tải lại bản gốc đã ký qua quy trình Vòng đời.
 
-## 6. Dữ liệu mẫu để dùng thử
-Sau khi chạy `setup_db.py`, chạy thêm:
-```
-& .\.venv\Scripts\python.exe -m scripts.seed_data
-```
-Lệnh này thêm 10 nhân viên mẫu (đủ 5 phòng ban) và 9 hợp đồng mẫu đủ các loại (Không thời hạn, Có thời hạn, Thử việc, Thời vụ, Bán thời gian, Học việc, Cộng tác viên). Chạy lại nhiều lần không bị trùng. Họ tên, CCCD, SĐT trong dữ liệu mẫu đều là dữ liệu giả.
+## 6. Cài đặt sạch và chạy demo
+
+1. Giải nén mã nguồn, tạo môi trường Python và cài thư viện theo mục 3.
+2. Sao chép `.env.example` thành `.env`. Trỏ `DB_SERVER` tới SQL Server cục bộ và đặt `DB_NAME=NHANSU_DEMO` cho database riêng. Đặt khóa Flask ngẫu nhiên và chọn đúng driver ODBC đã cài.
+3. Chạy các lệnh PowerShell dưới đây. Lệnh đầu in mật khẩu quản trị lúc khởi tạo, lệnh thứ hai in mật khẩu ngẫu nhiên của hai tài khoản demo mới.
+   ```powershell
+   & .\.venv\Scripts\python.exe -m database.setup_db
+   & .\.venv\Scripts\python.exe -m scripts.seed_data --demo-accounts
+   & .\.venv\Scripts\python.exe app.py
+   ```
+4. Mở http://127.0.0.1:5000. Dùng `admin`, `demo_hr` và `demo_employee` để thử ba vai trò. Nhân viên demo được gắn với hồ sơ mẫu Nguyễn Văn Hùng.
+
+Script nạp 10 nhân viên giả lập, 5 phòng ban và 9 hợp đồng mẫu. Khi chạy lại, script giữ dữ liệu và mật khẩu đã tạo. Xem [kịch bản kiểm thử kỳ lương](docs/DEMO_PAYROLL.md) để chuẩn bị các khoản công, phép, tăng ca, KPI, phụ cấp, bảo hiểm và thuế.
 
 ### Quy trình bảng lương
 
@@ -209,9 +217,9 @@ Bảng lương có trạng thái **Nháp → Đã duyệt → Đã khóa**. Qu�
 
 Trang lương hỗ trợ tạo/duyệt chính sách thuế và bảo hiểm có phiên bản, hồ sơ cư trú/người phụ thuộc/đối tượng đóng theo ngày hiệu lực, khoản phụ cấp/thưởng/phạt/khấu trừ và snapshot đầu vào/kết quả cho từng dòng lương. Chính sách không có sẵn tỷ lệ pháp lý; phải được HR/kế toán điền căn cứ, cấu hình và duyệt. Khi thiếu chính sách hoặc hồ sơ cá nhân, hệ thống đánh dấu chưa có snapshot và không coi các số 0 là kết quả đã đối soát. Nguồn công/phép/tăng ca được lưu cùng snapshot; chỉnh nguồn làm kỳ nháp cần tính lại.
 
-Lương cơ bản dùng lịch sử công tác có ngày hiệu lực và phân bổ theo ngày lịch. Tiền tăng ca tính theo giờ đã được yêu cầu, duyệt và xác nhận; tổng giờ sự kiện chấm công giữ làm dữ liệu đối chiếu, không tự coi toàn bộ giờ làm là giờ tăng ca. Bản hiện tại dùng một chính sách toàn doanh nghiệp cho mỗi ngày hiệu lực, một hệ số OT chung và chưa tách nhóm chính sách theo vùng/hợp đồng hoặc OT ngày thường/ngày nghỉ/ngày lễ/ban đêm. Vì vậy cần hoàn tất các nhóm và phân loại đó trước khi dùng để trả lương chính thức. Xem [docs/PAYROLL_POLICY_GUIDE.md](docs/PAYROLL_POLICY_GUIDE.md) để biết cấu trúc và giới hạn.
+Lương cơ bản dùng lịch sử công tác có ngày hiệu lực và phân bổ theo ngày lịch. Tiền tăng ca tính theo giờ đã được yêu cầu, duyệt và xác nhận; tổng giờ sự kiện chấm công giữ làm dữ liệu đối chiếu, không tự coi toàn bộ giờ làm là giờ tăng ca. Mỗi ngày hiệu lực có một chính sách toàn doanh nghiệp. Engine phân loại tăng ca theo ngày thường, ngày nghỉ tuần, ngày lễ và khung giờ ban đêm dựa trên lịch áp dụng. Chính sách theo nhóm vùng hoặc hợp đồng chưa được tách riêng. Xem [docs/PAYROLL_POLICY_GUIDE.md](docs/PAYROLL_POLICY_GUIDE.md) để biết cấu trúc và giới hạn.
 
-Hệ thống hiện có sáu vai trò được kiểm tra phía máy chủ: `QuanTri`, `QuanTriHeThong`, `HR`, `KeToan`, `QuanLy` và `NhanVien`. Quyền được khai báo tập trung trong `permissions.py`: HR quản lý hồ sơ/tổ chức/hợp đồng/nghỉ phép theo quyền được cấp; kế toán thao tác bảng lương; quản lý xem và duyệt phạm vi đội được gán; nhân viên dùng các chức năng tự phục vụ. `QuanTri` là vai trò tương thích cũ có quyền toàn hệ thống, còn `QuanTriHeThong` tập trung vào quản trị tài khoản/cấu hình. Việc giới hạn theo từng trường dữ liệu, từng phòng ban và audit toàn bộ đường đọc/xuất dữ liệu nhạy cảm vẫn cần kiểm thử bổ sung; không mặc định rằng ẩn nút giao diện đồng nghĩa với đã bảo vệ route/API.
+Ma trận hiện hành có ba vai trò chính: `ADMIN` (`QuanTri`), `HR_ACCOUNTANT` (`NhanSuKeToan`) và `EMPLOYEE` (`NhanVien`). Quyền được kiểm tra phía máy chủ và khai báo tập trung trong `utils/permissions.py`. Các tên vai trò cũ `HR` và `KeToan` được ánh xạ sang Nhân sự/Kế toán; `QuanLy` được ánh xạ sang Nhân viên để tương thích tài khoản cũ. Phạm vi chi tiết theo từng trường dữ liệu và kiểm toán toàn bộ các đường đọc/xuất dữ liệu nhạy cảm vẫn cần kiểm thử tích hợp; việc ẩn nút giao diện không thay thế kiểm tra quyền tại route/API.
 
 ### Quy trình nghỉ phép
 
@@ -246,7 +254,7 @@ Quản lý ca hỗ trợ phân theo phòng ban cho một ngày, giờ bắt đ�
 - [ ] Chạy cài đặt schema trên database thử nghiệm mới và mở ứng dụng.
 - [ ] Xác minh nâng cấp database hiện có không làm mất MaNV, chấm công, đơn nghỉ, hợp đồng, lương hoặc tài khoản.
 - [ ] Kiểm tra chuyển nhân viên sang Đã nghỉ việc: đăng nhập mới bị chặn, phiên cũ bị thu hồi và mẫu khuôn mặt bị xóa.
-- [ ] Kiểm tra quyền xem/sửa/xuất theo từng vai trò cho tám phân hệ.
+- [ ] Kiểm tra quyền xem/sửa/xuất theo từng vai trò cho chín phân hệ.
 
 ## KPI & thưởng hiệu suất
 
@@ -268,9 +276,12 @@ Sau cập nhật này, dừng web workers và chạy `& .\.venv\Scripts\python.e
 
 ## Báo cáo nhân sự
 
-Admin và Nhân sự/Kế toán xem dashboard và báo cáo toàn hệ thống: quỹ lương theo phòng ban/cơ cấu, xu hướng 6 kỳ lương đã khóa, biến động nhân sự và tỷ lệ nghỉ việc, chuyên cần, KPI theo phòng ban/nhân viên. Có thể lọc tháng/năm và xuất theo định dạng được cấu hình trong ứng dụng. Báo cáo lương chỉ lấy kỳ đã khóa; tổng chi phí gồm tổng lương và phần bảo hiểm doanh nghiệp đóng. Tỷ lệ nghỉ việc = nhân viên có ngày nghỉ việc trong kỳ / bình quân đầu kỳ và cuối kỳ.
+Admin và Nhân sự/Kế toán có thể lọc các báo cáo quỹ lương, biến động nhân sự, tỷ lệ nghỉ việc, chuyên cần và KPI theo tháng, năm và phòng ban. Excel và PDF dùng bộ lọc của bảng đang xem. Quyền xem quỹ lương là `payroll.view`, quyền tải quỹ lương là `payroll.export`.
 
-Báo cáo chuyên cần tính ngày dự kiến theo lịch cá nhân (mặc định thứ Hai–thứ Bảy), loại ngày lễ và phép đã duyệt khỏi mẫu số. Nhân viên chỉ được mở/xuất báo cáo chấm công, nghỉ phép và lương của chính mình; lương cá nhân chỉ hiện khi kỳ đã khóa. Những ngày nghỉ việc xảy ra trước khi trường `NhanVien.NgayNghiViec` được bổ sung không có ngày hiệu lực lịch sử, nên không thể khôi phục chính xác tỷ lệ nghỉ việc cũ nếu chưa nhập bù ngày nghỉ.
+- Quỹ lương dùng phòng ban tại cuối kỳ hoặc ngày trước ngày nghỉ việc có hiệu lực. Mã phòng ban được lưu khi khóa kỳ. Dòng lịch sử thiếu căn cứ hiển thị “Chưa xác định phòng ban kỳ lương”. Báo cáo trình bày tổng trước khấu trừ, thực lĩnh và chi phí nhân sự gồm bảo hiểm doanh nghiệp đóng.
+- Ngày nghỉ việc có hiệu lực là ngày đầu tiên nhân viên không còn làm việc. Số đầu kỳ được lấy trước các biến động của ngày đầu tháng, số cuối kỳ được lấy sau các biến động của ngày cuối tháng. Mỗi lần tuyển lại mở một đợt làm việc mới. Những lượt nghỉ đã mất ngày hiệu lực cần dữ liệu đối chiếu để khôi phục.
+- Chuyên cần lấy phân ca của ngày trước, sau đó dùng lịch tuần nếu áp dụng. Ngày lễ và phép đã duyệt được loại khỏi số ngày phải làm. Ca qua đêm được tính sau giờ kết thúc. Ngày thiếu giờ vào hoặc ra vẫn thuộc mẫu số sau khi giờ làm đã kết thúc.
+- Nhân viên chỉ xem và xuất báo cáo chấm công, nghỉ phép và lương của chính mình. Lương cá nhân được hiển thị sau khi khóa kỳ.
 
 ## Hỗ trợ AI cho hợp đồng, quy tắc lương và chấm công
 
