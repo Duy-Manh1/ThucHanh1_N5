@@ -1,0 +1,216 @@
+{% extends "base.html" %}
+{% from '_number_formats.html' import money, percent %}
+{% macro metric(label, value, icon, kind, empty) -%}
+    <article class="report-metric">
+        <span class="report-metric-icon" aria-hidden="true">{{ icon }}</span>
+        <dl>
+            <dt>{{ label }}</dt>
+            <dd>
+                {% if value is none %}—{% elif kind == 'money' %}{{ money(value) }}{% else %}{{ percent(value) }}{% endif %}
+            </dd>
+            {% if value is none %}<dd class="report-metric-note">{{ empty }}</dd>{% endif %}
+        </dl>
+    </article>
+{%- endmacro %}
+
+{% block title %}Báo cáo nhân sự · QLNS{% endblock %}
+{% block page_styles %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/reports.css', v='navy-teal1') }}">
+{% endblock %}
+
+{% block content %}
+<div class="reports-page">
+    <div class="page-heading reports-heading">
+        <h1>Báo cáo nhân sự</h1>
+        <div class="report-picker">
+            <label for="report-name">Loại báo cáo</label>
+            <select class="control" id="report-name" name="name" form="report-filter">
+                {% for option in names %}
+                    <option value="{{ option }}" data-department="{{ 'yes' if department_reports and option in department_reports else 'no' }}" {% if option == name %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+            </select>
+        </div>
+    </div>
+
+    <div class="reports-toolbar">
+        <form id="report-filter" method="get" class="report-filters">
+            <div class="report-control">
+                <label class="report-sr-only" for="report-period">Kỳ báo cáo</label>
+                <input class="control" id="report-period" type="month" name="period" min="2000-01"
+                       value="{{ '%04d-%02d'|format(year, month) }}" required>
+            </div>
+            {% if show_department_filter %}
+                <div class="report-control" id="report-department-field">
+                    <label class="report-sr-only" for="report-department">Phòng ban</label>
+                    <select class="control" id="report-department" name="department">
+                        <option value="">Tất cả phòng ban</option>
+                        {% for id, label in departments %}
+                            <option value="{{ id }}" {% if id == department %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+            {% endif %}
+            <button class="btn primary" type="submit">Áp dụng</button>
+        </form>
+        {% if can_export %}
+            <div class="report-exports" aria-label="Xuất báo cáo">
+                {% for format, label, icon in [('xlsx', 'Xuất Excel', '▦'), ('pdf', 'Xuất PDF', '▤')] %}
+                    <a class="btn secondary" href="{{ url_for('reports.export', key='report', name=name, year=year, month=month, department=department or none, format=format) }}">
+                        <span aria-hidden="true">{{ icon }}</span>{{ label }}
+                    </a>
+                {% endfor %}
+                {% if not overview %}
+                    <a class="btn secondary" href="{{ url_for('reports.export', key='report', name=name, year=year, month=month, department=department or none, format='csv') }}">CSV</a>
+                {% endif %}
+            </div>
+        {% endif %}
+    </div>
+
+    {% if show_department_filter %}
+        <script>
+            (() => {
+                const report = document.getElementById('report-name');
+                const department = document.getElementById('report-department');
+                const field = document.getElementById('report-department-field');
+                const updateFilter = () => {
+                    const supportsDepartment = report.selectedOptions[0].dataset.department === 'yes';
+                    department.disabled = !supportsDepartment;
+                    field.hidden = !supportsDepartment;
+                };
+                report.addEventListener('change', updateFilter);
+                updateFilter();
+            })();
+        </script>
+    {% endif %}
+
+    {% if overview %}
+        <section class="report-metrics" aria-label="Chỉ số trong kỳ">
+            {% if overview.show_payroll %}
+                {{ metric('Quỹ lương trước khấu trừ', overview.gross, '₫', 'money', overview.payroll_status) }}
+            {% endif %}
+            {{ metric('Tỷ lệ nghỉ việc', overview.turnover, '↗', 'percent', 'Không tính được tỷ lệ') }}
+            {{ metric('Tỷ lệ chuyên cần', overview.attendance, '✓', 'percent', 'Không có ngày phải làm') }}
+        </section>
+
+        <div class="report-charts">
+            {% if overview.show_payroll %}
+                <section class="report-surface report-graph" aria-labelledby="payroll-chart-heading">
+                    <h2 id="payroll-chart-heading">Quỹ lương 6 tháng</h2>
+                    {% if overview.trend|selectattr('1', 'ne', none)|list %}
+                        <div class="report-vertical-chart">
+                            <div class="report-y-axis" aria-hidden="true">
+                                {% for tick in payroll_axis.ticks %}
+                                    <span>{{ money(tick) }}</span>
+                                {% endfor %}
+                            </div>
+                            <ul class="report-payroll-bars" aria-label="Quỹ lương trước khấu trừ theo tháng"
+                                style="--tick-height: {{ 100 / (payroll_axis.ticks|length - 1) }}%; --zero: {{ payroll_axis.zero }}%">
+                                {% for period, amount, status in overview.trend %}
+                                    {% set label = money(amount) if amount is not none else status %}
+                                    <li title="{{ period }} · {{ label }}">
+                                        <span class="report-sr-only">{{ period }} · {{ label }}</span>
+                                        {% if amount is not none %}
+                                            {% set height = amount|abs * 100 / payroll_axis.span %}
+                                            <span class="report-payroll-bar{% if amount < 0 %} is-negative{% endif %}" aria-hidden="true"
+                                                  style="--bar-height: {{ height }}%"></span>
+                                        {% else %}
+                                            <span class="report-payroll-missing" aria-hidden="true">—</span>
+                                        {% endif %}
+                                        <span class="report-month-label" aria-hidden="true">T{{ period[-2:]|int }}</span>
+                                    </li>
+                                {% endfor %}
+                            </ul>
+                        </div>
+                    {% else %}
+                        <p class="report-graph-empty">Chưa có dữ liệu quỹ lương đã khóa trong 6 tháng.</p>
+                    {% endif %}
+                </section>
+            {% endif %}
+
+            <section class="report-surface report-graph" aria-labelledby="attendance-chart-heading">
+                <h2 id="attendance-chart-heading">Chuyên cần theo phòng ban</h2>
+                {% if overview.rates %}
+                    <div class="report-horizontal-chart">
+                        <ul class="report-attendance-bars" {% if overview.rates|length > 4 %}tabindex="0"{% endif %}>
+                            {% for label, rate in overview.rates %}
+                                <li>
+                                    <span class="report-department-label">{{ label }}</span>
+                                    <span class="report-attendance-track" aria-hidden="true"><span style="--bar-width: {{ rate }}%"></span></span>
+                                    <b>{{ percent(rate) }}</b>
+                                </li>
+                            {% endfor %}
+                        </ul>
+                        <div class="report-x-axis" aria-hidden="true">
+                            {% for tick in range(0, 101, 20) %}<span>{{ tick }}%</span>{% endfor %}
+                        </div>
+                    </div>
+                {% else %}
+                    <p class="report-graph-empty">Không có ngày phải làm đã kết thúc trong kỳ.</p>
+                {% endif %}
+            </section>
+        </div>
+    {% else %}
+        {% if name == "Ngày công theo nhân viên" %}
+            <p class="report-explanation">Tiến độ dựa trên ngày có sự kiện chấm vào hợp lệ trong tháng so với chuẩn {{ workday_standard }} ngày công.</p>
+        {% elif name == "Tỷ lệ vắng mặt" %}
+            <p class="report-explanation">Tính từ ngày nghỉ đã ghi nhận trên bảng chấm công.</p>
+        {% elif name in ["Quỹ lương theo phòng ban", "Cơ cấu quỹ lương", "Biến động quỹ lương 6 tháng", "Chi phí nhân sự (kỳ lương đã khóa)"] %}
+            <p class="report-explanation">Tổng chi phí của kỳ đã khóa gồm tổng lương và phần bảo hiểm doanh nghiệp đóng.</p>
+        {% elif name == "Chuyên cần theo phòng ban" %}
+            <p class="report-explanation">Chỉ tính ngày phải làm đã kết thúc, kể cả ngày thiếu lần chấm vào hoặc ra.</p>
+        {% elif name in ["Biến động nhân sự", "Biến động nhân sự theo phòng ban", "Tỷ lệ nghỉ việc"] %}
+            <p class="report-explanation">Tỷ lệ nghỉ việc bằng số lượt nghỉ chia cho bình quân nhân sự đầu kỳ và cuối kỳ, nhân 100%.</p>
+        {% endif %}
+        {% if totals %}
+            <section class="report-metrics" aria-label="Tổng quỹ lương">
+                {% for label, value in totals %}{{ metric(label, value, '₫', 'money', '') }}{% endfor %}
+            </section>
+        {% endif %}
+        {% if chart %}
+            <section class="report-surface report-detail-chart" aria-label="{{ chart.title }}">
+                <h2>{{ chart.title }}</h2>
+                <div class="column-chart">
+                    {% for bar in chart.bars %}
+                        <div class="column-item">
+                            <b>{{ bar.display_value }}</b>
+                            <div class="column-track" aria-hidden="true"><div class="column-fill" style="height:{{ bar.height }}%"></div></div>
+                            <span>{{ bar.label }}</span>
+                        </div>
+                    {% endfor %}
+                </div>
+            </section>
+        {% endif %}
+    {% endif %}
+
+    <section class="report-surface report-table{% if overview %} is-overview{% endif %}" aria-labelledby="report-table-heading">
+        <h2 id="report-table-heading">{{ name }}</h2>
+        {% if message and rows %}<p class="report-explanation" role="status">{{ message }}</p>{% endif %}
+        {% if rows %}
+            <div class="table-wrap" tabindex="0" role="region" aria-label="{{ name }}">
+                <table>
+                    <thead>
+                        <tr>{% for column in cols %}
+                            <th scope="col">{{ 'Chuyên cần' if overview and column == 'Tỷ lệ chuyên cần (%)' else 'Quỹ lương' if overview and column == 'Quỹ lương trước khấu trừ' else column }}</th>
+                        {% endfor %}</tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                            <tr>{% for value in row %}
+                                {% set column = cols[loop.index0] %}
+                                <td>
+                                    {% if value is none %}{{ '—' if overview else undefined_rates.get(column, '—') }}
+                                    {% elif overview and column == 'Quỹ lương trước khấu trừ' %}{{ money(value) }}
+                                    {% elif column.endswith('(%)') %}{{ percent(value) }}
+                                    {% else %}{{ value }}{% endif %}
+                                </td>
+                            {% endfor %}</tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="report-graph-empty">{{ message or 'Không có dữ liệu cho báo cáo này.' }}</p>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}
