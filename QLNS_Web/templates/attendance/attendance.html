@@ -410,7 +410,7 @@
                                         <input type="hidden" name="action" value="update_status">
                                         <input type="hidden" name="date" value="{{ selected_day.isoformat() }}">
                                         <input type="hidden" name="id" value="{{ row[0] }}">
-                                        <select name="TrangThai" aria-label="Trạng thái chấm công của {{ row[1] }}">
+                                        <select class="control" name="TrangThai" aria-label="Trạng thái chấm công của {{ row[1] }}">
                                             {% for status in ['Đi làm', 'Đi muộn', 'Nghỉ phép', 'Nghỉ không phép'] %}
                                                 <option value="{{ status }}"
                                                         {% if row[5] == status %}selected{% endif %}>{{ status }}</option>
