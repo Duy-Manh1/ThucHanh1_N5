@@ -1,0 +1,80 @@
+﻿{% extends "base.html" %}
+{% block title %}Tổng quan · QLNS{% endblock %}
+{% from '_number_formats.html' import money, percent %}
+{% block content %}
+    <div class="page-heading dashboard-heading">
+        <div>
+            <h1>Tổng quan</h1>
+            <p>Theo dõi nhân sự và những việc cần quan tâm hôm nay.</p>
+        </div>
+        <span class="date-chip"><span aria-hidden="true">◷</span> {{ now or '' }}</span>
+    </div>
+    {% if stats.error %}
+        <div class="flash error"
+             role="alert">Chưa kết nối được cơ sở dữ liệu. Kiểm tra cấu hình SQL Server trong <b>config.py</b>.</div>
+    {% endif %}
+    <div class="stats" aria-label="Chỉ số nhân sự">
+        <a class="stat-card stat-staff"
+           href="{{ url_for('departments.module',key='nhanvien') }}">
+            <div class="stat-top"><span class="stat-icon">♙</span><span class="stat-kicker">NHÂN SỰ</span></div>
+            <span>Nhân viên đang làm</span><strong>{{ stats.staff or 0 }}</strong><small>Hồ sơ đang hoạt động</small>
+        </a>
+        <a class="stat-card stat-departments"
+           href="{{ url_for('departments.module',key='phongban') }}">
+            <div class="stat-top"><span class="stat-icon">▦</span><span class="stat-kicker">TỔ CHỨC</span></div>
+            <span>Phòng ban</span><strong>{{ stats.departments or 0 }}</strong><small>Các đơn vị trong công ty</small>
+        </a>
+        <a class="stat-card stat-contracts"
+           href="{{ url_for('departments.module',key='hopdong') }}">
+            <div class="stat-top"><span class="stat-icon">▤</span><span class="stat-kicker">HỒ SƠ</span></div>
+            <span>Hợp đồng hiệu lực</span><strong>{{ stats.contracts or 0 }}</strong><small>Đang được quản lý</small>
+        </a>
+        <a class="stat-card stat-leaves" href="{{ url_for('leave.nghiphep') }}">
+            <div class="stat-top"><span class="stat-icon">◷</span><span class="stat-kicker">CẦN XỬ LÝ</span></div>
+            <span>Đơn nghỉ chờ duyệt</span><strong>{{ stats.leaves or 0 }}</strong><small>Yêu cầu đang chờ phản hồi</small>
+        </a>
+    </div>
+    <section class="panel dashboard-report-panel">
+        <div class="panel-head"><div><span class="eyebrow blue">BÁO CÁO THÁNG</span><h2>Nhân sự và tài chính · {{ now }}</h2><p>Chỉ dùng quỹ lương của kỳ đã khóa; chưa khóa thì chưa có số liệu quỹ lương chính thức.</p></div></div>
+        <div class="dashboard-report-cards">
+            <article><small>Nhân viên hiện tại</small><strong>{{ stats.staff or 0 }}</strong></article>
+            <article><small>Tỷ lệ nghỉ việc tháng này</small><strong>{{ percent(stats.turnover) if stats.turnover is defined and stats.turnover is not none else 'Không tính được tỷ lệ' }}</strong></article>
+            <article><small>Tỷ lệ chuyên cần tháng này</small><strong>{{ percent(stats.attendance_rate) if stats.attendance_rate is defined and stats.attendance_rate is not none else 'Không có ngày phải làm' }}</strong></article>
+            {% if can_view_payroll %}<article><small>Tổng chi phí lương kỳ đã khóa</small><strong>{{ money(stats.payroll_cost) if stats.payroll_cost is defined and stats.payroll_cost is not none else '—' }}</strong></article><article><small>Tổng thực lĩnh</small><strong>{{ money(stats.payroll_net) if stats.payroll_net is defined and stats.payroll_net is not none else '—' }}</strong></article>{% endif %}
+            {% if can_view_kpi %}<article><small>Nhân viên được đánh giá KPI</small><strong>{{ stats.kpi_evaluated or 0 }}</strong></article><article><small>Điểm KPI trung bình</small><strong>{{ '%.2f'|format(stats.kpi_average or 0) }}</strong></article><article><small>KPI đã xác nhận</small><strong>{{ stats.kpi_confirmed or 0 }}</strong></article><article><small>Thưởng KPI đã xác nhận</small><strong>{{ money(stats.kpi_bonus or 0) }}</strong></article>{% endif %}
+        </div>
+        {% if can_view_payroll %}<h3>Biến động quỹ lương 6 tháng</h3><div class="column-chart dashboard-payroll-chart">{% set chart_max = trend_max %}{% for row in trend %}{% set amount = row[3] %}<div class="column-item" title="{{ row[0] }} · {{ row[4] }}"><b>{{ '{:,.0f} tr'.format(amount / 1000000) if amount is not none else '—' }}</b><div class="column-track"><div class="column-fill" style="height:{{ (amount * 100 / chart_max) if chart_max and amount is not none else 0 }}%"></div></div><span>{{ row[0] }}</span></div>{% endfor %}</div><p class="muted">Tổng chi phí gồm tổng lương và phần bảo hiểm doanh nghiệp đóng.</p>{% endif %}
+    </section>
+    <div class="dashboard-lower">
+        <section class="panel recent-panel">
+            <div class="panel-head">
+                <div>
+                    <span class="eyebrow blue">HỒ SƠ GẦN ĐÂY</span>
+                    <h2>Nhân viên mới cập nhật</h2>
+                    <p>Những hồ sơ vừa được thêm vào hệ thống.</p>
+                </div>
+                {% if admin %}<a class="btn secondary"
+                                 href="{{ url_for('departments.module',key='nhanvien') }}">Danh sách nhân viên <span aria-hidden="true">↗</span></a>{% endif %}
+            </div>
+            {% if cols %}
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr>{% for c in cols %}<th scope="col">{{ c }}</th>{% endfor %}</tr></thead>
+                        <tbody>
+                            {% for row in rows %}<tr>{% for v in row %}<td>{{ v if v is not none else '—' }}</td>{% endfor %}</tr>
+{% else %}<tr><td colspan="{{ cols|length }}" class="empty">Chưa có hồ sơ nhân viên.</td></tr>{% endfor %}
+    </tbody>
+    </table>
+    </div>
+{% else %}<div class="empty">Dữ liệu nhân viên sẽ xuất hiện tại đây khi kết nối được cơ sở dữ liệu.</div>{% endif %}
+</section>
+<aside class="dashboard-note">
+    <div class="note-mark" aria-hidden="true">✳</div>
+    <span class="eyebrow">LÀM VIỆC HIỆU QUẢ</span>
+    <h2>Thông tin nhân sự, trong tầm mắt.</h2>
+    <p>Quản lý hồ sơ, chấm công và các nghiệp vụ hàng ngày tại một nơi.</p>
+    <a href="{{ url_for('attendance.chamcong') }}">Mở chấm công <span aria-hidden="true">→</span></a>
+</aside>
+</div>
+{% endblock %}
+
