@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Nhập Excel{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Nhập Excel</h1><p>Chọn tệp .xlsx theo mẫu, tối đa 300 dòng dữ liệu.</p></div></div>
+<nav class="filter-form" aria-label="Loại dữ liệu">{% for key, spec in allowed.items() %}<a class="btn {{ 'primary' if key == kind else 'secondary' }}" href="{{ url_for('operations.excel', kind=key) }}" {% if key == kind %}aria-current="page"{% endif %}>{{ spec[0] }}</a>{% endfor %}</nav>
+<section class="panel"><div class="panel-head"><h2>{{ allowed[kind][0] }}</h2><a class="btn secondary" href="{{ url_for('operations.excel', kind=kind, template=1) }}">Tải mẫu Excel</a></div>
+<form class="data-form" method="post" action="{{ url_for('operations.excel', kind=kind) }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Tệp Excel <input type="file" name="file" accept=".xlsx" required></label>
+    <div class="form-actions"><button class="btn primary" type="submit">Xem trước</button></div>
+</form>
+</section>
+{% if rows %}<section class="panel"><div class="panel-head"><div><h2>Xem trước · {{ rows|length }} dòng</h2>{% if kind == 'quota' %}<p>Dữ liệu hiện tại gồm số ngày cấp, số ngày chuyển, số ngày đã dùng và số ngày đang chờ.</p>{% endif %}</div></div>
+<div class="table-wrap"><table><thead><tr><th>Dòng Excel</th><th>Dữ liệu hiện tại</th><th>Sẽ ghi</th><th>Kết quả</th></tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.number }}</td><td>{{ row.old|join(' · ') if row.old else '—' }}</td><td>{{ (row.new or row.values)|join(' · ') }}</td><td>{% if row.error %}<span class="status-tag status-error">Lỗi</span><small class="cell-note">{{ row.error }}</small>{% else %}<span class="status-tag status-success">Hợp lệ</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>{% if token %}<form class="data-form" method="post" action="{{ url_for('operations.excel', kind=kind) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="token" value="{{ token }}"><button class="btn primary" name="action" value="confirm">Xác nhận ghi {{ rows|length }} dòng</button></form>{% else %}<p class="data-form">Sửa các dòng lỗi trong tệp rồi tải lại.</p>{% endif %}</section>{% endif %}
+{% endblock %}

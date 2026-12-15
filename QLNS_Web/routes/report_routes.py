@@ -1,6 +1,8 @@
-﻿from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, redirect, render_template, request, session, url_for
 from datetime import date
-from utils.app_catalog import ATTENDANCE_PROGRESS_SQL, MODULES, REPORTS
+from decimal import Decimal
+from math import ceil, floor
+from utils.app_catalog import MODULES, REPORTS
 from config import CONG_CHUAN
 from database import db
 from utils.export_utils import _export_response
@@ -9,9 +11,9 @@ from utils.decorators import login_required
 from services import audit_service as sensitive_audit
 from services.common_service import _safe_error, admin, has_permission
 from services.attendance.attendance_service import today_vietnam
-from services.employee_service import _matches_employee_code
-from services.reports.report_service import (EXTENDED_REPORTS, PAYROLL_REPORTS, PERSONAL_REPORTS,
-    _extended_report_query, _hr_dashboard_summary, _personal_report_query)
+from services.module_listing import audit_contract_ids, list_module_rows
+from services.reports.report_service import (DEPARTMENT_REPORTS, EXTENDED_REPORTS, PAYROLL_REPORTS,
+    PERSONAL_REPORTS, REPORT_OVERVIEW, UNDEFINED_REPORT_VALUES, _extended_report_query, _hr_dashboard_summary, load_report)
 
 bp = Blueprint('reports', __name__)
 
@@ -57,62 +59,39 @@ def baocao():
     can_view_hr = has_permission("reports.hr")
     if not can_view_hr and not any(has_permission(p) for p in ("self.attendance", "self.leave", "self.payroll")):
         return redirect(url_for("dashboard.dashboard"))
-    name = request.args.get("name", list(REPORTS)[0])
-    report_names = (list(dict.fromkeys([*REPORTS, *EXTENDED_REPORTS])) if can_view_hr else
+    name = request.args.get("name", REPORT_OVERVIEW)
+    report_names = (list(dict.fromkeys([REPORT_OVERVIEW, *REPORTS, *EXTENDED_REPORTS])) if can_view_hr else
                     [n for n, p in zip(PERSONAL_REPORTS, ("self.attendance", "self.leave", "self.payroll")) if has_permission(p)])
-    if not can_view_hr and name not in report_names:
+    if not can_view_hr and "name" not in request.args:
         name = report_names[0]
     if not can_view_hr and not session.get("user", {}).get("manv"):
         return "Tài khoản chưa được liên kết với hồ sơ nhân viên.", 403
     if name not in report_names:
-        name = next(iter(REPORTS))
-    if (name in PAYROLL_REPORTS and not has_permission("payroll.view")) or (name == "Lương cá nhân" and not has_permission("self.payroll")):
+        if not can_view_hr and name in (REPORT_OVERVIEW, *REPORTS, *EXTENDED_REPORTS, *PERSONAL_REPORTS):
+            return "Bạn không có quyền xem báo cáo này.", 403
+        return "Báo cáo không hợp lệ.", 400
+    payroll_view = has_permission("payroll.view")
+    if (name in PAYROLL_REPORTS and not payroll_view) or (name == "Lương cá nhân" and not has_permission("self.payroll")):
         return "Bạn không có quyền xem báo cáo quỹ lương.", 403
-    today = today_vietnam()
+    if not payroll_view:
+        report_names = [report for report in report_names if report not in PAYROLL_REPORTS]
     try:
-        month = int(request.args.get("month", today.month))
-        year = int(request.args.get("year", today.year))
-    except (TypeError, ValueError):
-        month, year = today.month, today.year
-    if (
-        month not in range(1, 13)
-        or year not in range(2000, today.year + 1)
-        or (name == "Ngày công theo nhân viên" and (year, month) > (today.year, today.month))
-    ):
-        flash("Tháng hoặc năm báo cáo không hợp lệ.", "error")
-        month, year = today.month, today.year
-    if name == "Ngày công theo nhân viên":
-        first = date(year, month, 1)
-        sql = ATTENDANCE_PROGRESS_SQL
-        params = (first, first, CONG_CHUAN, CONG_CHUAN)
-    elif name in EXTENDED_REPORTS:
-        sql, params = _extended_report_query(name, year, month)
-    elif name in PERSONAL_REPORTS:
-        sql, params = _personal_report_query(name, session["user"]["manv"], year, month)
-    else:
-        sql, params = REPORTS[name]
-    try:
-        cols, rows = db.query(sql, params)
-        if name == "Lương cá nhân" and rows:
-            sensitive_audit.record_many([session["user"]["manv"]], "Luong", "view", session["user"]["user"])
-        if name in PAYROLL_REPORTS:
-            if name == "Biến động quỹ lương 6 tháng":
-                payroll_employee_ids = [r[0] for r in db.query("SELECT DISTINCT l.MaNV FROM Luong l JOIN LuongKy k ON k.Nam=l.Nam AND k.Thang=l.Thang WHERE k.TrangThai=N'Đã khóa' AND DATEFROMPARTS(l.Nam,l.Thang,1)>=DATEADD(month,-5,DATEFROMPARTS(?,?,1)) AND DATEFROMPARTS(l.Nam,l.Thang,1)<=DATEFROMPARTS(?,?,1)", (year, month, year, month))[1]]
-            else:
-                payroll_employee_ids = [r[0] for r in db.query("SELECT MaNV FROM Luong WHERE Nam=? AND Thang=?", (year, month))[1]]
-            sensitive_audit.record_many(payroll_employee_ids, "Luong", "view", session["user"]["user"])
-    except Exception as e:
-        cols, rows = [], []
-        flash(_safe_error(e, "Không tải được báo cáo."), "error")
+        result = load_report(name, request.args, session["user"].get("manv"), include_payroll=payroll_view)
+        _audit_report(result, "view")
+        departments = db.query("SELECT MaPB,TenPB FROM PhongBan ORDER BY TenPB")[1] if can_view_hr else []
+    except ValueError as error:
+        return str(error), 400
+    except Exception as error:
+        flash(_safe_error(error, "Không tải được báo cáo."), "error")
+        return render_template("reports/reports.html", names=report_names, name=name,
+                               month=today_vietnam().month, year=today_vietnam().year), 500
+    cols, rows = result.columns, result.rows
     chart = None
-    if rows:
-        number_type = lambda value: (
-            isinstance(value, (int, float)) or value.__class__.__name__ == "Decimal"
-        )
+    if rows and result.overview is None:
         numeric = [
             i
             for i in range(len(cols))
-            if any(number_type(row[i]) for row in rows if row[i] is not None)
+            if any(isinstance(row[i], (int, float, Decimal)) for row in rows)
         ]
         if numeric:
             preferred = {
@@ -130,37 +109,34 @@ def baocao():
                 "Nghỉ phép cá nhân": "Số ngày",
                 "Chấm công cá nhân": "Phút làm việc",
             }
-            metric = next(
-                (
-                    cols.index(preferred[name])
-                    for _ in (0,)
-                    if preferred.get(name) in cols and cols.index(preferred[name]) in numeric
-                ),
-                next((i for i in numeric if i > 0), numeric[0]),
+            preferred_column = preferred.get(name)
+            metric = cols.index(preferred_column) if preferred_column in cols else next(
+                (i for i in numeric if i > 0), numeric[0],
             )
-            values = [float(row[metric] or 0) for row in rows]
-            maximum = max(values, default=0)
+            values = [None if row[metric] is None else float(row[metric]) for row in rows]
+            maximum = max((value for value in values if value is not None), default=0)
             bars = []
             for i, row in enumerate(rows):
-                label = (
-                    name
-                    if len(rows) == 1 and name in EXTENDED_REPORTS
-                    else (str(row[0]) if metric > 0 else (name if len(rows) == 1 else str(i + 1)))
-                )
                 value = values[i]
+                if value is None:
+                    continue
+                label = str(row[0]) if metric > 0 and (len(rows) > 1 or cols[0] == "Phòng ban") else (
+                    name if len(rows) == 1 else str(i + 1)
+                )
                 bars.append(
                     {
                         "label": label,
                         "value": value,
-                        "display_value": f"{value:.1f}%"
-                        if name in ("Ngày công theo nhân viên", "Tỷ lệ vắng mặt", "Tỷ lệ nghỉ việc", "Chuyên cần theo phòng ban")
+                        "display_value": f"{value:.2f}%"
+                        if name == "Ngày công theo nhân viên" or cols[metric].endswith("(%)")
                         else f"{value:,.0f}",
                         "height": max(3, round(value * 100 / maximum))
                         if maximum > 0 and value > 0
                         else 0,
                     }
                 )
-            chart = {"title": cols[metric] if metric > 0 else name, "bars": bars}
+            if bars:
+                chart = {"title": cols[metric] if metric > 0 else name, "bars": bars}
         else:
             chart = {
                 "title": "Số bản ghi",
@@ -180,11 +156,59 @@ def baocao():
         cols=cols,
         rows=rows,
         chart=chart,
-        month=month,
-        year=year,
+        month=result.month,
+        year=result.year,
+        departments=departments,
+        department_reports=DEPARTMENT_REPORTS,
+        show_department_filter=can_view_hr,
+        department=result.department,
+        message=result.message,
+        totals=result.totals,
+        overview=result.overview,
+        payroll_axis=_payroll_axis(result.overview["trend"]) if result.overview else None,
+        undefined_values=UNDEFINED_REPORT_VALUES,
+        can_export=has_permission("payroll.export") if name in PAYROLL_REPORTS or (name == REPORT_OVERVIEW and payroll_view) else (
+            has_permission("self.attendance_export") if name == PERSONAL_REPORTS[0] else True
+        ),
         workday_standard=CONG_CHUAN,
         admin=admin(),
     )
+
+
+def _payroll_axis(trend):
+    values = [0, *(value for _, value, _ in trend if value is not None)]
+    low, high = min(values), max(values)
+    target = max(1, ceil((high - low) / 5))
+    magnitude = 10 ** (len(str(target)) - 1)
+    step = next(multiple * magnitude for multiple in (1, 2, 5, 10) if multiple * magnitude >= target)
+    first = floor(low / step)
+    last = max(ceil(high / step), first + 5)
+    return {"ticks": [tick * step for tick in range(last, first - 1, -1)],
+            "span": (last - first) * step, "zero": -first * 100 / (last - first)}
+
+
+def _audit_report(result, action):
+    user = session["user"]
+    if result.title == "Lương cá nhân" and result.rows:
+        sensitive_audit.record_many([user["manv"]], "Luong", action, user["user"])
+    overview_payroll = result.overview and result.overview["show_payroll"]
+    if result.title not in PAYROLL_REPORTS and not overview_payroll:
+        return
+    year, month = result.year, result.month
+    sql = ("SELECT DISTINCT l.MaNV FROM Luong l JOIN LuongKy k ON k.Nam=l.Nam AND k.Thang=l.Thang "
+           "WHERE k.TrangThai=N'Đã khóa' AND ")
+    if result.title == "Biến động quỹ lương 6 tháng" or (overview_payroll and action == "view"):
+        sql += ("DATEFROMPARTS(l.Nam,l.Thang,1) BETWEEN "
+                "DATEADD(month,-5,DATEFROMPARTS(?,?,1)) AND DATEFROMPARTS(?,?,1)")
+        params = (year, month, year, month)
+    else:
+        sql += "l.Nam=? AND l.Thang=?"
+        params = (year, month)
+    if result.department is not None:
+        sql += " AND l.MaPBKyLuong=?"
+        params += (result.department,)
+    employee_ids = [row[0] for row in db.query(sql, params)[1]]
+    sensitive_audit.record_many(employee_ids, "Luong", action, user["user"])
 
 
 @bp.route("/nhat-ky-truy-cap")
@@ -193,8 +217,21 @@ def sensitive_access_audit():
     if not has_permission("audit.view"):
         return "Chỉ quản trị viên được xem nhật ký truy cập.", 403
     _, rows = db.query(
-        "SELECT TOP 500 a.MaNhatKy,a.MaNV,ISNULL(n.HoTen,N'(Hồ sơ đã xóa)'),a.LoaiDuLieu,a.ThaoTac,a.NguoiThucHien,a.TaoLuc "
-        "FROM NhatKyTruyCapNhanSu a LEFT JOIN NhanVien n ON n.MaNV=a.MaNV ORDER BY a.TaoLuc DESC,a.MaNhatKy DESC"
+        """SELECT TOP 500 a.MaNhatKy,a.MaNV,ISNULL(n.HoTen,N'(Hồ sơ đã xóa)'),
+                  a.LoaiDuLieu,a.ThaoTac,a.NguoiThucHien,a.TaoLuc
+           FROM (
+               SELECT MaNhatKy,MaNV,LoaiDuLieu,ThaoTac,NguoiThucHien,TaoLuc,0 AS Nguon
+               FROM NhatKyTruyCapNhanSu
+               UNION ALL
+               SELECT MaNhatKy,MaNV,N'HoSoDienTu',
+                      CASE ThaoTac WHEN N'download_denied' THEN N'Từ chối tải tài liệu'
+                                   ELSE N'Từ chối xem tài liệu' END,
+                      NguoiThucHien,TaoLuc,1
+               FROM NhatKyHoSoTep
+               WHERE ThaoTac IN (N'download_denied',N'view_list_denied')
+           ) a
+           LEFT JOIN NhanVien n ON n.MaNV=a.MaNV
+           ORDER BY a.TaoLuc DESC,a.Nguon DESC,a.MaNhatKy DESC"""
     )
     return render_template("reports/sensitive_access_audit.html", rows=rows)
 
@@ -207,19 +244,10 @@ def export(key):
         permission = module_permission(key, "export")
         if not permission or not has_permission(permission):
             return "Bạn không có quyền xuất danh sách này.", 403
-        cols, rows = db.query(MODULES[key]["sql"])
         search = request.args.get("q", "").strip()
-        if search:
-            if key == "nhanvien":
-                q_ = search.casefold()
-                rows = [r for r in rows if _matches_employee_code(r, q_)]
-            else:
-                rows = [
-                    r
-                    for r in rows
-                    if search.casefold()
-                    in " ".join("" if value is None else str(value) for value in r).casefold()
-                ]
+        if len(search) > 4000:
+            return "Từ khóa tìm kiếm quá dài.", 400
+        cols, rows = list_module_rows(key, search)
         if key == "nhanvien":
             sensitive_audit.record_many(
                 [r[0] for r in rows if r and r[0] is not None],
@@ -229,18 +257,7 @@ def export(key):
             )
         elif key == "hopdong" and rows:
             contract_ids = [r[0] for r in rows if r and r[0] is not None]
-            placeholders = ",".join("?" for _ in contract_ids)
-            employee_ids = (
-                [
-                    r[0]
-                    for r in db.query(
-                        f"SELECT MaNV FROM HopDong WHERE MaHD IN ({placeholders})", contract_ids
-                    )[1]
-                ]
-                if contract_ids
-                else []
-            )
-            sensitive_audit.record_many(employee_ids, "HopDong", "export", session["user"]["user"])
+            sensitive_audit.record_many(audit_contract_ids(contract_ids), "HopDong", "export", session["user"]["user"])
         if key == "nhanvien":
             cols = cols[1:]
             rows = [r[1:] for r in rows]
@@ -294,24 +311,29 @@ def export(key):
             return "Tháng hoặc năm không hợp lệ.", 400
         if month not in range(1, 13) or year not in range(2000, 2101):
             return "Tháng hoặc năm không hợp lệ.", 400
-        payroll_state = db.query(
-            "SELECT TrangThai FROM LuongKy WHERE Nam=? AND Thang=?", (year, month)
-        )[1]
-        if not payroll_state or payroll_state[0][0] != "Đã khóa":
-            return "Chỉ có thể xuất bảng lương sau khi kỳ lương đã được khóa.", 409
-        cols, rows = db.query(
-            """SELECT n.HoTen AS [Nhân viên],l.NgayCong AS [Ngày đi làm],l.GioGhiNhan AS [Giờ ghi nhận],l.LuongCB AS [Lương cơ bản],
-   l.ThuongCC AS [Thưởng chuyên cần],l.TienTangCa AS [Tiền tăng ca],l.TruMuon AS [Trừ đi muộn],
-   l.TruNghiKP AS [Trừ nghỉ không phép],l.ThuongThem AS [Thưởng thêm],l.TongLuong AS [Tổng trước thuế/BHXH],
-   l.ThueTNCN AS [Thuế TNCN],l.BHXH_NLD AS [BHXH NLĐ],l.BHYT_NLD AS [BHYT NLĐ],l.BHTN_NLD AS [BHTN NLĐ],
-   l.BHXHDN AS [BHXH DN],l.BHYTDN AS [BHYT DN],l.BHTNDN AS [BHTN DN],l.BH_TNLDBNN_DN AS [TNLĐ-BNN DN],l.LuongThucLinh AS [Thực lĩnh],CASE WHEN EXISTS(SELECT 1 FROM PayrollResultSnapshot s WHERE s.MaLuong=l.MaLuong) THEN N'Có' ELSE N'Chưa' END AS [Snapshot chính sách]
-   FROM Luong l JOIN NhanVien n ON n.MaNV=l.MaNV WHERE l.Thang=? AND l.Nam=? ORDER BY n.HoTen""",
-            (month, year),
-        )
-        payroll_employee_ids = [
-            row[0]
-            for row in db.query("SELECT MaNV FROM Luong WHERE Thang=? AND Nam=?", (month, year))[1]
-        ]
+        with db.transaction() as tx:
+            payroll_state = tx.query(
+                "SELECT TrangThai FROM LuongKy WITH (HOLDLOCK) WHERE Nam=? AND Thang=?", (year, month)
+            )[1]
+            if not payroll_state or payroll_state[0][0] != "Đã khóa":
+                return "Chỉ có thể xuất bảng lương sau khi kỳ lương đã được khóa.", 409
+            cols, rows = tx.query(
+                """SELECT n.HoTen AS [Nhân viên],l.NgayCong AS [Ngày đi làm],l.GioGhiNhan AS [Giờ ghi nhận],l.LuongCB AS [Lương cơ bản],
+       l.ThuongCC AS [Thưởng chuyên cần],l.TienTangCa AS [Tiền tăng ca],l.TruMuon AS [Trừ đi muộn],
+       l.TruNghiKP AS [Trừ nghỉ không phép],l.ThuongThem AS [Thưởng thêm],l.TongLuong AS [Tổng trước thuế/BHXH],
+       CASE WHEN s.MaLuong IS NOT NULL THEN l.ThueTNCN END AS [Thuế TNCN],
+       CASE WHEN s.MaLuong IS NOT NULL THEN l.BHXH_NLD END AS [BHXH NLĐ],CASE WHEN s.MaLuong IS NOT NULL THEN l.BHYT_NLD END AS [BHYT NLĐ],
+       CASE WHEN s.MaLuong IS NOT NULL THEN l.BHTN_NLD END AS [BHTN NLĐ],CASE WHEN s.MaLuong IS NOT NULL THEN l.BHXHDN END AS [BHXH DN],
+       CASE WHEN s.MaLuong IS NOT NULL THEN l.BHYTDN END AS [BHYT DN],CASE WHEN s.MaLuong IS NOT NULL THEN l.BHTNDN END AS [BHTN DN],
+       CASE WHEN s.MaLuong IS NOT NULL THEN l.BH_TNLDBNN_DN END AS [TNLĐ-BNN DN],CASE WHEN s.MaLuong IS NOT NULL THEN l.LuongThucLinh END AS [Thực lĩnh],
+       CASE WHEN s.MaLuong IS NOT NULL THEN N'Có' ELSE N'Chưa' END AS [Snapshot chính sách]
+       FROM Luong l JOIN NhanVien n ON n.MaNV=l.MaNV LEFT JOIN PayrollResultSnapshot s ON s.MaLuong=l.MaLuong WHERE l.Thang=? AND l.Nam=? ORDER BY n.HoTen""",
+                (month, year),
+            )
+            payroll_employee_ids = [
+                row[0]
+                for row in tx.query("SELECT MaNV FROM Luong WHERE Thang=? AND Nam=?", (month, year))[1]
+            ]
         sensitive_audit.record_many(
             payroll_employee_ids, "Luong", "export", session["user"]["user"]
         )
@@ -340,64 +362,43 @@ def export(key):
         if not can_view_hr and not any(has_permission(p) for p in ("self.attendance_export", "self.leave", "self.payroll")):
             return "Bạn không có quyền xuất báo cáo nhân sự.", 403
         name = request.args.get("name", "")
-        if name not in REPORTS and name not in EXTENDED_REPORTS and name not in PERSONAL_REPORTS:
+        if name != REPORT_OVERVIEW and name not in REPORTS and name not in EXTENDED_REPORTS and name not in PERSONAL_REPORTS:
             return "Báo cáo không hợp lệ.", 400
         if not can_view_hr and name not in PERSONAL_REPORTS:
             return "Bạn chỉ có thể xuất báo cáo cá nhân.", 403
-        if name in PAYROLL_REPORTS and not has_permission("payroll.export"):
+        overview_payroll = name == REPORT_OVERVIEW and has_permission("payroll.view")
+        if (name in PAYROLL_REPORTS or overview_payroll) and not has_permission("payroll.export"):
             return "Bạn không có quyền xuất báo cáo quỹ lương.", 403
-        if name == "Ngày công theo nhân viên":
-            try:
-                month = int(request.args.get("month", today_vietnam().month))
-                year = int(request.args.get("year", today_vietnam().year))
-            except (TypeError, ValueError):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            if month not in range(1, 13) or year not in range(2000, today_vietnam().year + 1):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            first = date(year, month, 1)
-            cols, rows = db.query(
-                ATTENDANCE_PROGRESS_SQL,
-                (first, first, CONG_CHUAN, CONG_CHUAN),
-            )
-            filename = f"bao_cao_ngay_cong_{year}_{month:02d}"
-        elif name in EXTENDED_REPORTS:
-            try:
-                month = int(request.args.get("month", today_vietnam().month))
-                year = int(request.args.get("year", today_vietnam().year))
-            except (TypeError, ValueError):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            if month not in range(1, 13) or year not in range(2000, today_vietnam().year + 1):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            sql, params = _extended_report_query(name, year, month)
-            cols, rows = db.query(sql, params)
-            filename = f"bao_cao_nhan_su_{year}_{month:02d}"
-        elif name in PERSONAL_REPORTS:
-            if not session.get("user", {}).get("manv"):
+        if name in PERSONAL_REPORTS:
+            if not session["user"].get("manv"):
                 return "Tài khoản chưa được liên kết với hồ sơ nhân viên.", 403
-            personal_permissions = {"Chấm công cá nhân": "self.attendance_export", "Nghỉ phép cá nhân": "self.leave", "Lương cá nhân": "self.payroll"}
-            if not has_permission(personal_permissions[name]):
+            permission = dict(zip(PERSONAL_REPORTS, ("self.attendance_export", "self.leave", "self.payroll")))[name]
+            if not has_permission(permission):
                 return "Bạn không có quyền xuất báo cáo này.", 403
-            try:
-                month = int(request.args.get("month", today_vietnam().month))
-                year = int(request.args.get("year", today_vietnam().year))
-            except (TypeError, ValueError):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            if month not in range(1, 13) or year not in range(2000, today_vietnam().year + 1):
-                return "Tháng hoặc năm không hợp lệ.", 400
-            cols, rows = db.query(*_personal_report_query(name, session["user"]["manv"], year, month))
-            if name == "Lương cá nhân" and rows:
-                sensitive_audit.record_many([session["user"]["manv"]], "Luong", "export", session["user"]["user"])
-            filename = f"bao_cao_ca_nhan_{year}_{month:02d}"
-        else:
-            sql, params = REPORTS[name]
-            cols, rows = db.query(sql, params)
-            filename = "bao_cao"
-        if name in PAYROLL_REPORTS:
-            if name == "Biến động quỹ lương 6 tháng":
-                payroll_employee_ids = [r[0] for r in db.query("SELECT DISTINCT l.MaNV FROM Luong l JOIN LuongKy k ON k.Nam=l.Nam AND k.Thang=l.Thang WHERE k.TrangThai=N'Đã khóa' AND DATEFROMPARTS(l.Nam,l.Thang,1)>=DATEADD(month,-5,DATEFROMPARTS(?,?,1)) AND DATEFROMPARTS(l.Nam,l.Thang,1)<=DATEFROMPARTS(?,?,1)", (year, month, year, month))[1]]
+        try:
+            result = load_report(name, request.args, session["user"].get("manv"), include_payroll=overview_payroll)
+            _audit_report(result, "export")
+            export_rows = [
+                [UNDEFINED_REPORT_VALUES.get(column) if value is None else value
+                 for column, value in zip(result.columns, row)]
+                for row in result.rows
+            ]
+            if name == "Ngày công theo nhân viên":
+                filename = f"bao_cao_ngay_cong_{result.year}_{result.month:02d}"
+            elif name in EXTENDED_REPORTS or name == REPORT_OVERVIEW:
+                filename = f"bao_cao_nhan_su_{result.year}_{result.month:02d}"
+            elif name in PERSONAL_REPORTS:
+                filename = f"bao_cao_ca_nhan_{result.year}_{result.month:02d}"
             else:
-                payroll_employee_ids = [r[0] for r in db.query("SELECT l.MaNV FROM Luong l JOIN LuongKy k ON k.Nam=l.Nam AND k.Thang=l.Thang WHERE l.Nam=? AND l.Thang=? AND k.TrangThai=N'Đã khóa'", (year, month))[1]]
-            sensitive_audit.record_many(payroll_employee_ids, "Luong", "export", session["user"]["user"])
+                filename = "bao_cao"
+            return _export_response(
+                filename, result.columns, export_rows,
+                file_format, title=result.title,
+                subtitle=f"Kỳ {result.month:02d}/{result.year} · {result.department_label}",
+                message=result.message, totals=result.totals,
+            )
+        except ValueError as error:
+            return str(error), 400
     else:
         return redirect(url_for("dashboard.dashboard"))
     try:
