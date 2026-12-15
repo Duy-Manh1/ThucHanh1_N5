@@ -2,23 +2,21 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import config
 from database import db
+from database.payroll_sources import EFFECTIVE_LEAVE_SQL
+from services.attendance.work_schedule import month_start, next_month, scheduled_on, weekly_days_at, weekly_history
 
 LEAVE_TYPES = ("Phép năm", "Không lương", "Nghỉ ốm", "Việc riêng có lương", "Khác")
 
 _LEAVE_PENDING_DAYS = """ISNULL(SUM(CASE
     WHEN TrangThai IN (N'Chờ quản lý thay đổi',N'Chờ nhân sự thay đổi')
-         AND LoaiCu=N'Phép năm' AND SoNgayCu IS NOT NULL
+         AND LoaiCu=N'Phép năm' AND SoNgayCu IS NOT NULL AND YEAR(NgayCuTu)=YEAR(TuNgay)
     THEN CASE WHEN SoNgay>SoNgayCu THEN SoNgay-SoNgayCu ELSE 0 END
     ELSE SoNgay END),0)"""
 
 
 def _leave_days(employee_id, start, end):
-    scheduled = db.query("SELECT Thu FROM LichLamViecNhanVien WHERE MaNV=?", (employee_id,))[1]
-    work_days = (
-        {row[0] for row in scheduled} if scheduled else set(range(7)) - set(config.NGAY_NGHI_TUAN)
-    )
+    history = weekly_history(end, employee_id).get(employee_id, ())
     holidays = {
         row[0]
         for row in db.query("SELECT Ngay FROM LichNgayLe WHERE Ngay>=? AND Ngay<=?", (start, end))[
@@ -28,45 +26,52 @@ def _leave_days(employee_id, start, end):
     assigned_days = {
         row[0]
         for row in db.query(
-            "SELECT DISTINCT Ngay FROM PhanCaNhanVien WHERE MaNV=? AND Ngay>=? AND Ngay<=?",
-            (employee_id, start, end),
+            "SELECT DISTINCT Ngay FROM PhanCaNhanVien WHERE MaNV=? AND Ngay>=? AND Ngay<?",
+            (employee_id, month_start(start), next_month(end)),
         )[1]
     }
-    if assigned_days:
-        return sum(day not in holidays for day in assigned_days)
+    roster_months = {month_start(day) for day in assigned_days}
+    days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
     return sum(
-        1
-        for offset in range((end - start).days + 1)
-        if (start + timedelta(days=offset)).weekday() in work_days
-        and start + timedelta(days=offset) not in holidays
+        day not in holidays and scheduled_on(day, assigned_days, weekly_days_at(history, day), roster_months)
+        for day in days
     )
 
-def _leave_audit(leave_id, employee_id, action, old_status, new_status, detail, actor):
-    db.execute(
+def _leave_audit(leave_id, employee_id, action, old_status, new_status, detail, actor, *, database=db):
+    database.execute(
         "INSERT INTO NhatKyNghiPhep(MaNP,MaNV,ThaoTac,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,?,?,?,?,?,?)",
         (leave_id, employee_id, action, old_status, new_status, (detail or "")[:1000], actor),
     )
 
-def _leave_notify(employee_id, leave_id, message):
-    db.execute(
+def _leave_notify(employee_id, leave_id, message, *, database=db):
+    database.execute(
         "INSERT INTO ThongBaoNghiPhep(MaNV,MaNP,NoiDung) VALUES(?,?,?)",
         (employee_id, leave_id, message[:500]),
     )
 
-def _leave_quota(employee_id, year):
-    row = db.query(
+def lock_leave_quota(tx, employee_id):
+    result = tx.scalar("""DECLARE @result INT, @resource NVARCHAR(255)=CONCAT(N'leave-quota:',?);
+        EXEC @result=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',
+            @LockOwner='Transaction',@LockTimeout=10000,@DbPrincipal='public';
+        SELECT @result;""", (employee_id,))
+    if result is None or result < 0:
+        raise ValueError("Đang xử lý yêu cầu nghỉ khác; vui lòng thử lại.")
+
+
+def _leave_quota(employee_id, year, *, database=db):
+    row = database.query(
         "SELECT SoNgayCap,SoNgayChuyen FROM QuyPhepNam WHERE MaNV=? AND Nam=?", (employee_id, year)
     )[1]
     allocated, carry = row[0] if row else (0, 0)
     used = (
-        db.scalar(
+        database.scalar(
             "SELECT ISNULL(SUM(CASE WHEN TrangThai IN (N'Chờ quản lý thay đổi',N'Chờ nhân sự thay đổi') AND SoNgayCu IS NOT NULL THEN SoNgayCu ELSE SoNgay END),0) FROM NghiPhep WHERE MaNV=? AND ((LoaiNghi=N'Phép năm' AND TrangThai IN (N'Đã duyệt',N'Chờ quản lý hủy',N'Chờ nhân sự hủy')) OR (LoaiCu=N'Phép năm' AND TrangThai IN (N'Chờ quản lý thay đổi',N'Chờ nhân sự thay đổi') AND SoNgayCu IS NOT NULL)) AND YEAR(CASE WHEN TrangThai IN (N'Chờ quản lý thay đổi',N'Chờ nhân sự thay đổi') AND SoNgayCu IS NOT NULL THEN NgayCuTu ELSE TuNgay END)=?",
             (employee_id, year),
         )
         or 0
     )
     pending = (
-        db.scalar(
+        database.scalar(
             f"SELECT {_LEAVE_PENDING_DAYS} FROM NghiPhep WHERE MaNV=? AND LoaiNghi=N'Phép năm' AND TrangThai IN (N'Chờ quản lý',N'Chờ nhân sự',N'Chờ quản lý thay đổi',N'Chờ nhân sự thay đổi') AND YEAR(TuNgay)=?",
             (employee_id, year),
         )
@@ -74,7 +79,7 @@ def _leave_quota(employee_id, year):
     )
     return float(allocated), float(carry), float(used), float(pending)
 
-def _save_leave_quota(employee_id, year, allocated, carry):
+def _save_leave_quota(employee_id, year, allocated, carry, *, database=db):
     sql = f"""SET NOCOUNT ON;
     SET XACT_ABORT ON;
     BEGIN TRAN;
@@ -105,13 +110,13 @@ def _save_leave_quota(employee_id, year, allocated, carry):
     COMMIT;
     SELECT 1 AS Saved;"""
     try:
-        result = db.query(sql, (employee_id, year, allocated, carry))[1]
+        result = database.query(sql, (employee_id, year, allocated, carry))[1]
     except Exception as error:
         message = str(error)
         if "52030" in message:
             raise ValueError("Đang cập nhật quỹ phép khác; vui lòng thử lại.") from error
         if "52031" in message:
-            allocated, carry, used, pending = _leave_quota(employee_id, year)
+            allocated, carry, used, pending = _leave_quota(employee_id, year, database=database)
             raise ValueError(
                 f"Quỹ mới phải tối thiểu {used + pending:g} ngày để giữ đủ ngày đã dùng và các đơn đang chờ."
             ) from error

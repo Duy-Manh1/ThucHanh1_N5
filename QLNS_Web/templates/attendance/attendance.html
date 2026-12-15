@@ -10,11 +10,11 @@
             <h1>Chấm công</h1>
             <p>Ghi nhận từng lượt vào/ra; hệ thống giữ dòng tổng hợp ngày để các module cũ tiếp tục hoạt động.</p>
         </div>
-        <span class="date-chip">Ngày được chọn · {{ selected_day }}</span>
+        <div class="heading-actions"><span class="date-chip">Ngày được chọn · {{ selected_day }}</span><a class="btn secondary" href="{{ url_for('operations.attendance_shifts') }}">Chấm công theo ca</a></div>
     </div>
 
     {% if admin %}
-        <div class="panel">
+        <div class="panel" id="manual-attendance">
             <div class="panel-head">
                 <div>
                     <h2>Ghi nhận chấm công</h2>
@@ -27,7 +27,7 @@
                     <select id="attendance-employee" name="MaNV" required>
                         <option value="">-- Chọn nhân viên --</option>
                         {% for p in people %}
-                            <option value="{{ p[0] }}">{{ p[1] }} ({{ p[2] }})</option>
+                            <option value="{{ p[0] }}" {% if p[0] == focused_employee %}selected{% endif %}>{{ p[1] }} ({{ p[2] }})</option>
                         {% endfor %}
                     </select>
                 </div>
@@ -53,22 +53,28 @@
                     <div><span>Thời gian làm</span><strong>{{ '%.2f'|format(own_attendance.hours) }} giờ</strong></div>
                     <div><span>Đi muộn / về sớm</span><strong>{{ own_attendance.row[3] if own_attendance.row else 0 }} / {{ own_attendance.row[4] if own_attendance.row else 0 }} phút</strong></div>
                 </div>
-                <div class="attendance-card-actions"><button class="btn primary" type="button" data-select-attendance="in">{{ 'Chấm vào bằng khuôn mặt' if has_current_face else 'Đến chấm vào dự phòng' }}</button><button class="btn secondary" type="button" data-select-attendance="out">{{ 'Chấm ra bằng khuôn mặt' if has_current_face else 'Đến chấm ra dự phòng' }}</button></div>
+                <div class="attendance-card-actions"><button class="btn primary" type="button" data-select-attendance="in">{{ 'Chấm vào qua camera' if camera_mode or has_current_face else 'Đến chấm vào dự phòng' }}</button><button class="btn secondary" type="button" data-select-attendance="out">{{ 'Chấm ra qua camera' if camera_mode or has_current_face else 'Đến chấm ra dự phòng' }}</button></div>
                 <small class="muted">Sau khi quét camera hoặc chấm công dự phòng, hệ thống sẽ ghi nhận giờ và hiển thị người chấm công.</small>
             </section>
         {% endif %}
         <div class="panel"
              id="face-attendance"
              data-csrf="{{ face_csrf }}"
+             data-camera-mode="{{ 'true' if camera_mode else 'false' }}"
              data-consent-version="{{ face_consent_version }}"
              data-profile-photo="{{ url_for('attendance.nhanvien_anh', manv=session.user.get('manv') or 0) }}">
             <div class="panel-head">
                 <div>
-                    <h2>Chấm công xác minh khuôn mặt trực tiếp</h2>
-                    <p>Tải ảnh mẫu trong Hồ sơ cá nhân, đăng ký mẫu nhận diện một lần, rồi dùng camera trực tiếp để đối chiếu mỗi lần chấm công.</p>
+                    <h2>{{ 'Chấm công qua camera' if camera_mode else 'Chấm công xác minh khuôn mặt trực tiếp' }}</h2>
+                    {% if camera_mode %}
+                        <p>Hệ thống kiểm tra chuyển động trực tiếp và ghi giờ công cho tài khoản đang đăng nhập.</p>
+                    {% else %}
+                        <p>Tải ảnh mẫu trong Hồ sơ cá nhân, đăng ký mẫu nhận diện một lần, rồi dùng camera trực tiếp để đối chiếu mỗi lần chấm công.</p>
+                    {% endif %}
                 </div>
             </div>
             <div class="face-attendance-content">
+                {% if not camera_mode %}
                 {% if not face_encryption_ready %}
                     <p class="flash error">
                         Máy chủ chưa cấu hình khóa mã hóa khuôn mặt (FACE_ENCRYPTION_KEY), nên chưa thể lưu mẫu nhận diện.
@@ -101,6 +107,7 @@
                 {% else %}
                     <p>Chưa có ảnh mẫu. <a href="{{ url_for('employees.employee_self_profile') }}">Thêm ảnh trong Hồ sơ cá nhân</a> trước khi đăng ký nhận diện.</p>
                 {% endif %}
+                {% endif %}
                 <div class="form-grid">
                     <div class="field">
                         <label for="face-action">Loại chấm công</label>
@@ -124,16 +131,21 @@
                             </div>
                             <div class="face-failure-mark" hidden>
                                 <span aria-hidden="true">×</span>
-                                <strong>Khuôn mặt không khớp</strong>
+                                <strong>{{ 'Chưa ghi nhận chấm công' if camera_mode else 'Khuôn mặt không khớp' }}</strong>
                             </div>
                         </div>
                         <small class="face-camera-hint">Đưa khuôn mặt vào giữa khung hình.</small>
                         <button class="btn secondary" type="button" id="face-camera-toggle">Bật camera xem trước</button>
                         <small>
-                            Video không được tải lên máy chủ; chỉ vector khuôn mặt, điểm liveness và kết quả được gửi để ghi nhận.
+                            {% if camera_mode %}
+                                Thiết bị xử lý video tại chỗ và chỉ gửi kết quả thử thách camera để ghi công.
+                            {% else %}
+                                Thiết bị xử lý video tại chỗ, sau đó gửi vector khuôn mặt, điểm liveness và kết quả thử thách để ghi công.
+                            {% endif %}
                         </small>
                     </div>
                 </div>
+                {% if not camera_mode %}
                 <div class="field face-consent">
                     <label for="face-consent">
                         <input type="checkbox" id="face-consent">
@@ -141,14 +153,15 @@
                         Dữ liệu được lưu tối đa {{ face_retention_days }} ngày; tôi có thể rút lại đồng ý và yêu cầu xóa mẫu bất cứ lúc nào.
                     </label>
                 </div>
+                {% endif %}
                 <div class="form-actions">
-                    {% if has_photo %}
+                    {% if not camera_mode and has_photo %}
                         <button class="btn secondary" type="button" id="face-enroll">{{ 'Cập nhật mẫu nhận diện' if has_current_face else 'Tạo mẫu nhận diện từ ảnh' }}</button>
                     {% endif %}
                     <button class="btn primary"
                             type="button"
                             id="face-scan"
-                            {% if not has_photo or not has_current_face %}disabled{% endif %}>Xác minh người thật và chấm công</button>
+                            {% if not camera_mode and (not has_photo or not has_current_face) %}disabled{% endif %}>Xác minh người thật và chấm công</button>
                     {% if has_face %}
                         <button class="btn secondary" type="button" id="face-delete">Xóa dữ liệu khuôn mặt</button>
                     {% endif %}
@@ -319,10 +332,11 @@
             <div class="panel-head">
                 <div>
                     <h2>Khiếu nại chấm công đang chờ</h2>
-                    <p>Nhập giờ đã xác minh rồi xử lý khiếu nại.</p>
+                    <p>Chọn ca và nhập giờ cần sửa. Ô bỏ trống giữ lượt chấm hiện có.</p>
                 </div>
             </div>
             {% for item in complaints %}
+                {% set choices = complaint_shifts.get(item[0], []) %}
                 <form method="post" class="data-form">
                     <input type="hidden"
                            name="action"
@@ -331,20 +345,28 @@
                                                             value="{{ item[0] }}">
                     <p><strong>{{ item[2] }}</strong> · {{ item[3] }} · {{ item[4] }}</p>
                     <div class="form-grid">
+                        {% if choices %}<div class="field">
+                            <label for="complaint-shift-{{ item[0] }}">Ca cần sửa</label>
+                            <select id="complaint-shift-{{ item[0] }}" name="MaPhanCa" required>
+                                {% if choices|length > 1 %}<option value="">Chọn ca</option>{% endif %}
+                                {% for assignment, name, start, end in choices %}
+                                    <option value="{{ assignment }}">{{ name }} · {{ start.strftime('%H:%M') }}–{{ end.strftime('%H:%M') }}{% if end < start %} (+1 ngày){% endif %}</option>
+                                {% endfor %}
+                            </select>
+                        </div>{% endif %}
                         <div class="field">
                             <label>Giờ vào HH:MM</label><input name="GioVao" pattern="(?:[01]?\d|2[0-3]):[0-5]\d">
                         </div>
                         <div class="field">
                             <label>Giờ ra HH:MM</label><input name="GioRa" pattern="(?:[01]?\d|2[0-3]):[0-5]\d">
                         </div>
-                        <div class="field">
-                            <label>Trạng thái</label><select name="TrangThai">
-                                <option>Đi làm</option>
-                                <option>Đi muộn</option>
+                        {% if choices|length <= 1 %}<div class="field">
+                            <label>Trạng thái ngày</label><select name="TrangThai">
+                                <option value="Đi làm">Tự tính theo lượt chấm</option>
                                 <option>Nghỉ phép</option>
                                 <option>Nghỉ không phép</option>
                             </select>
-                        </div>
+                        </div>{% else %}<input type="hidden" name="TrangThai" value="Đi làm">{% endif %}
                         <div class="field">
                             <label>Phản hồi xử lý</label><input name="PhanHoi" maxlength="1000" required>
                         </div>
@@ -385,10 +407,11 @@
     </div>
 
     <div class="panel">
-        <div class="panel-head">
+        <div class="panel-head" id="daily-attendance">
             <div>
                 <h2>{{ 'Bảng chấm công ngày ' ~ selected_day if admin else 'Chấm công của tôi ngày ' ~ selected_day }}</h2>
                 <p>{{ rows|length }} bản ghi</p>
+                {% if focused_name %}<p>Nhân viên {{ focused_name }} · <a href="{{ url_for('attendance.chamcong', date=selected_day.isoformat(), _anchor='daily-attendance') }}">Xem cả ngày</a></p>{% endif %}
             </div>
             {{ export_form("attendance", {"date": selected_day.isoformat()}) }}
         </div>
