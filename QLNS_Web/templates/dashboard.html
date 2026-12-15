@@ -1,10 +1,10 @@
 ﻿{% extends "base.html" %}
 {% block title %}Tổng quan · QLNS{% endblock %}
+{% from '_number_formats.html' import money, percent %}
 {% block content %}
     <div class="page-heading dashboard-heading">
         <div>
-            <span class="eyebrow blue">TỔNG QUAN HỆ THỐNG</span>
-            <h1>Mọi thứ đang vận hành thế nào?</h1>
+            <h1>Tổng quan</h1>
             <p>Theo dõi nhân sự và những việc cần quan tâm hôm nay.</p>
         </div>
         <span class="date-chip"><span aria-hidden="true">◷</span> {{ now or '' }}</span>
@@ -16,34 +16,33 @@
     <div class="stats" aria-label="Chỉ số nhân sự">
         <a class="stat-card stat-staff"
            href="{{ url_for('departments.module',key='nhanvien') }}">
-            <div class="stat-top"><span class="stat-icon">♙</span><span class="stat-kicker">NHÂN SỰ</span></div>
-            <span>Nhân viên đang làm</span><strong>{{ stats.staff or 0 }}</strong><small>Hồ sơ đang hoạt động</small>
+            <div class="stat-top"><span class="stat-icon" aria-hidden="true">♙</span></div>
+            <span>Nhân viên đang làm</span><strong>{{ stats.staff or 0 }}</strong>
         </a>
         <a class="stat-card stat-departments"
            href="{{ url_for('departments.module',key='phongban') }}">
-            <div class="stat-top"><span class="stat-icon">▦</span><span class="stat-kicker">TỔ CHỨC</span></div>
-            <span>Phòng ban</span><strong>{{ stats.departments or 0 }}</strong><small>Các đơn vị trong công ty</small>
+            <div class="stat-top"><span class="stat-icon" aria-hidden="true">▦</span></div>
+            <span>Phòng ban</span><strong>{{ stats.departments or 0 }}</strong>
         </a>
         <a class="stat-card stat-contracts"
            href="{{ url_for('departments.module',key='hopdong') }}">
-            <div class="stat-top"><span class="stat-icon">▤</span><span class="stat-kicker">HỒ SƠ</span></div>
-            <span>Hợp đồng hiệu lực</span><strong>{{ stats.contracts or 0 }}</strong><small>Đang được quản lý</small>
+            <div class="stat-top"><span class="stat-icon" aria-hidden="true">▤</span></div>
+            <span>Hợp đồng hiệu lực</span><strong>{{ stats.contracts or 0 }}</strong>
         </a>
         <a class="stat-card stat-leaves" href="{{ url_for('leave.nghiphep') }}">
-            <div class="stat-top"><span class="stat-icon">◷</span><span class="stat-kicker">CẦN XỬ LÝ</span></div>
-            <span>Đơn nghỉ chờ duyệt</span><strong>{{ stats.leaves or 0 }}</strong><small>Yêu cầu đang chờ phản hồi</small>
+            <div class="stat-top"><span class="stat-icon" aria-hidden="true">◷</span></div>
+            <span>Đơn nghỉ chờ duyệt</span><strong>{{ stats.leaves or 0 }}</strong>
         </a>
     </div>
     <section class="panel dashboard-report-panel">
         <div class="panel-head"><div><span class="eyebrow blue">BÁO CÁO THÁNG</span><h2>Nhân sự và tài chính · {{ now }}</h2><p>Chỉ dùng quỹ lương của kỳ đã khóa; chưa khóa thì chưa có số liệu quỹ lương chính thức.</p></div></div>
         <div class="dashboard-report-cards">
-            <article><small>Nhân viên hiện tại</small><strong>{{ stats.staff or 0 }}</strong></article>
-            <article><small>Tỷ lệ nghỉ việc tháng này</small><strong>{{ '%.2f'|format(stats.turnover or 0) }}%</strong></article>
-            <article><small>Tỷ lệ chuyên cần tháng này</small><strong>{{ '%.2f'|format(stats.attendance_rate or 0) }}%</strong></article>
-            {% if can_view_payroll %}<article><small>Tổng chi phí lương kỳ đã khóa</small><strong>{{ '{:,.0f}'.format(stats.payroll_cost or 0) }} VNĐ</strong></article><article><small>Tổng thực lĩnh</small><strong>{{ '{:,.0f}'.format(stats.payroll_net or 0) }} VNĐ</strong></article>{% endif %}
-            {% if can_view_kpi %}<article><small>Nhân viên được đánh giá KPI</small><strong>{{ stats.kpi_evaluated or 0 }}</strong></article><article><small>Điểm KPI trung bình</small><strong>{{ '%.2f'|format(stats.kpi_average or 0) }}</strong></article><article><small>KPI đã xác nhận</small><strong>{{ stats.kpi_confirmed or 0 }}</strong></article><article><small>Thưởng KPI đã xác nhận</small><strong>{{ '{:,.0f}'.format(stats.kpi_bonus or 0) }} VNĐ</strong></article>{% endif %}
+            <article><small>Tỷ lệ nghỉ việc tháng này</small><strong>{{ percent(stats.turnover) if stats.turnover is defined and stats.turnover is not none else 'Không tính được tỷ lệ' }}</strong></article>
+            <article><small>Tỷ lệ chuyên cần tháng này</small><strong>{{ percent(stats.attendance_rate) if stats.attendance_rate is defined and stats.attendance_rate is not none else 'Không có ngày phải làm' }}</strong></article>
+            {% if can_view_payroll %}<article><small>Tổng chi phí lương kỳ đã khóa</small><strong>{{ money(stats.payroll_cost) if stats.payroll_cost is defined and stats.payroll_cost is not none else '—' }}</strong></article><article><small>Tổng thực lĩnh</small><strong>{{ money(stats.payroll_net) if stats.payroll_net is defined and stats.payroll_net is not none else '—' }}</strong></article>{% endif %}
+            {% if can_view_kpi %}<article><small>Nhân viên được đánh giá KPI</small><strong>{{ stats.kpi_evaluated or 0 }}</strong></article><article><small>Điểm KPI trung bình</small><strong>{{ '%.2f'|format(stats.kpi_average or 0) }}</strong></article><article><small>KPI đã xác nhận</small><strong>{{ stats.kpi_confirmed or 0 }}</strong></article><article><small>Thưởng KPI đã xác nhận</small><strong>{{ money(stats.kpi_bonus or 0) }}</strong></article>{% endif %}
         </div>
-        {% if can_view_payroll %}<h3>Biến động quỹ lương 6 tháng</h3><div class="column-chart dashboard-payroll-chart">{% set chart_max = trend_max %}{% for row in trend %}{% set amount = row[3] or 0 %}<div class="column-item" title="{{ row[0] }}: {{ '{:,.0f}'.format(amount) }} VNĐ"><b>{{ '{:,.0f}'.format(amount / 1000000) }} tr</b><div class="column-track"><div class="column-fill" style="height:{{ (amount * 100 / chart_max) if chart_max else 0 }}%"></div></div><span>{{ row[0] }}</span></div>{% endfor %}</div><p class="muted">Cột thể hiện tổng chi phí doanh nghiệp (tổng lương cộng phần bảo hiểm doanh nghiệp). Kỳ chưa khóa hiển thị 0.</p>{% endif %}
+        {% if can_view_payroll %}<h3>Biến động quỹ lương 6 tháng</h3><div class="column-chart dashboard-payroll-chart">{% set chart_max = trend_max %}{% for row in trend %}{% set amount = row[3] %}<div class="column-item" title="{{ row[0] }} · {{ row[4] }}"><b>{{ '{:,.0f} tr'.format(amount / 1000000) if amount is not none else '—' }}</b><div class="column-track"><div class="column-fill" style="height:{{ (amount * 100 / chart_max) if chart_max and amount is not none else 0 }}%"></div></div><span>{{ row[0] }}</span></div>{% endfor %}</div><p class="muted">Tổng chi phí gồm tổng lương và phần bảo hiểm doanh nghiệp đóng.</p>{% endif %}
     </section>
     <div class="dashboard-lower">
         <section class="panel recent-panel">
@@ -68,12 +67,15 @@
     </div>
 {% else %}<div class="empty">Dữ liệu nhân viên sẽ xuất hiện tại đây khi kết nối được cơ sở dữ liệu.</div>{% endif %}
 </section>
-<aside class="dashboard-note">
-    <div class="note-mark" aria-hidden="true">✳</div>
-    <span class="eyebrow">LÀM VIỆC HIỆU QUẢ</span>
-    <h2>Thông tin nhân sự, trong tầm mắt.</h2>
-    <p>Quản lý hồ sơ, chấm công và các nghiệp vụ hàng ngày tại một nơi.</p>
-    <a href="{{ url_for('attendance.chamcong') }}">Mở chấm công <span aria-hidden="true">→</span></a>
+<aside class="panel">
+    <div class="panel-head"><h2>Thao tác nhanh</h2></div>
+    <div class="quick-links">
+        <a class="btn secondary" href="{{ url_for('operations.inbox') }}">Mở nhắc việc</a>
+        <a class="btn secondary" href="{{ url_for('attendance.chamcong') }}">Mở chấm công</a>
+        {% if has_permission('payroll.view') %}
+            <a class="btn secondary" href="{{ url_for('operations.payroll_review') }}">Đối soát lương</a>
+        {% endif %}
+    </div>
 </aside>
 </div>
 {% endblock %}

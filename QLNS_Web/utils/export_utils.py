@@ -25,19 +25,31 @@ def _export_csv(filename, cols, rows):
     return response
 
 
-def _export_xlsx(filename, cols, rows):
+def _export_xlsx(filename, cols, rows, *, title=None, subtitle=None, message=None, totals=()):
     from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
 
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("Danh sách")
     sheet.append([str(value) for value in cols])
     for row in rows:
-        sheet.append(
-            [
-                float(value) if isinstance(value, Decimal) else _spreadsheet_safe(value)
-                for value in row
-            ]
-        )
+        cells = []
+        for column, value in zip(cols, row):
+            if title and column.endswith("(%)") and isinstance(value, (int, float, Decimal)):
+                cell = WriteOnlyCell(sheet, value=float(value) / 100)
+                cell.number_format = "0.00%"
+                cells.append(cell)
+            else:
+                cells.append(float(value) if isinstance(value, Decimal) else _spreadsheet_safe(value))
+        sheet.append(cells)
+    if title:
+        details = workbook.create_sheet("Thông tin báo cáo")
+        details.append([title])
+        details.append([subtitle])
+        if message:
+            details.append([message])
+        for label, value in totals:
+            details.append([label, float(value) if isinstance(value, Decimal) else value])
     output = io.BytesIO()
     workbook.save(output)
     output.seek(0)
@@ -58,7 +70,7 @@ _PDF_FONT_CANDIDATES = (
 )
 
 
-def _export_pdf(filename, cols, rows):
+def _export_pdf(filename, cols, rows, *, title=None, subtitle=None, message=None, totals=()):
     from html import escape
 
     from reportlab.lib import colors
@@ -67,7 +79,7 @@ def _export_pdf(filename, cols, rows):
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, TableStyle
+    from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
     font_pair = next(
         (
@@ -125,7 +137,20 @@ def _export_pdf(filename, cols, rows):
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f3f6fa")])
         )
     table.setStyle(TableStyle(table_styles))
-    document.build([table])
+    story = []
+    if title:
+        title_style = ParagraphStyle("ReportTitle", parent=style, fontName="ExportUnicode-Bold",
+                                     fontSize=15, leading=19)
+        story.append(Paragraph(escape(title), title_style))
+    for detail in (subtitle, message):
+        if detail:
+            story.append(Paragraph(escape(detail), style))
+    for label, value in totals:
+        amount = f"{value:,.0f} ₫" if value is not None else "Chưa tính"
+        story.append(Paragraph(escape(f"{label} · {amount}"), style))
+    if story:
+        story.append(Spacer(1, 10))
+    document.build([*story, table])
     output.seek(0)
     return send_file(
         output, as_attachment=True, download_name=f"{filename}.pdf", mimetype="application/pdf"
@@ -135,9 +160,11 @@ def _export_pdf(filename, cols, rows):
 _EXPORTERS = {"csv": _export_csv, "xlsx": _export_xlsx, "pdf": _export_pdf}
 
 
-def _export_response(filename, cols, rows, file_format):
+def _export_response(filename, cols, rows, file_format, *, title=None, subtitle=None, message=None, totals=()):
     exporter = _EXPORTERS.get(file_format)
     if exporter is None:
         raise ValueError("Vui lòng chọn CSV, Excel hoặc PDF.")
+    if file_format in ("pdf", "xlsx"):
+        return exporter(filename, cols, rows, title=title, subtitle=subtitle, message=message, totals=totals)
     return exporter(filename, cols, rows)
 

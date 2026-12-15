@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block title %}Nhắc việc{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Nhắc việc</h1><p>{{ today.strftime('%d/%m/%Y') }}</p></div></div>
+<section class="panel"><div class="panel-head"><h2>Việc được giao cho tôi</h2></div><div class="table-wrap"><table>
+<thead><tr><th>Việc</th><th>Hồ sơ nhân viên</th><th>Hạn</th><th>Tình trạng</th></tr></thead><tbody>
+{% for key, employee, name, task, due in tasks %}<tr><td><a href="{{ url_for('operations.checklist', employee=employee, _anchor='task-' ~ key) }}">{{ task }}</a></td><td>{{ name }}</td><td>{{ due.strftime('%d/%m/%Y') }}</td><td>{{ due_status(due, today) if due <= today else 'Đang xử lý' }}</td></tr>
+{% else %}<tr><td colspan="4">Bạn không có việc đang mở.</td></tr>{% endfor %}</tbody></table></div></section>
+{% for title, rows in groups %}<section class="panel"><div class="panel-head"><h2>{{ title }} · {{ rows|length }}</h2></div><div class="table-wrap"><table>
+<thead><tr><th>Nhân viên</th><th>Mốc xử lý</th><th>Tình trạng</th></tr></thead><tbody>
+{% for name, due, state, link in rows %}<tr><td><a href="{{ link }}">{{ name }}</a></td><td>{{ due.strftime('%d/%m/%Y') if due else '—' }}</td><td>{{ state }}{% if due and (due <= today or title == 'Hợp đồng đến hạn') %} · {{ due_status(due, today) }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="3">Không có việc cần xử lý.</td></tr>{% endfor %}</tbody></table></div></section>{% endfor %}
+{% endblock %}

@@ -2,12 +2,20 @@
 from datetime import date
 from database import db
 from utils.decorators import login_required
+from utils.user_guide import guide_sections
 from services.common_service import _safe_error, admin, has_permission
-from services.reports.report_service import (REPORT_ATTENDANCE, REPORT_PAYROLL_MIX, REPORT_TURNOVER, _extended_report_query, _hr_dashboard_summary, _payroll_trend)
+from services.reports.report_service import (REPORT_ATTENDANCE, REPORT_PAYROLL_MIX, REPORT_TURNOVER, _extended_report_query, _hr_dashboard_summary, _payroll_trend, load_report)
 from services.attendance.attendance_service import today_vietnam
 from services import audit_service as sensitive_audit
 
 bp = Blueprint('dashboard', __name__)
+
+
+@bp.get('/huong-dan')
+@login_required
+def user_guide():
+    employee_id = session['user'].get('manv')
+    return render_template('user_guide.html', sections=guide_sections(has_permission, employee_id), admin=admin())
 
 
 @bp.route("/")
@@ -21,17 +29,17 @@ def dashboard():
         stats = _hr_dashboard_summary()
         today = today_vietnam()
         _, turnover_rows = db.query(*_extended_report_query(REPORT_TURNOVER, today.year, today.month))
-        _, attendance_rows = db.query(*_extended_report_query(REPORT_ATTENDANCE, today.year, today.month))
+        attendance_rows = load_report(REPORT_ATTENDANCE, {"year": today.year, "month": today.month}).rows
         payroll_rows = []
         if has_permission("payroll.view"):
             _, payroll_rows = db.query(*_extended_report_query(REPORT_PAYROLL_MIX, today.year, today.month))
-        stats["turnover"] = turnover_rows[0][6] if turnover_rows else 0
+        stats["turnover"] = turnover_rows[0][-1] if turnover_rows else None
         attendance_days = sum(float(row[1] or 0) for row in attendance_rows)
         expected_days = sum(float(row[2] or 0) for row in attendance_rows)
-        stats["attendance_rate"] = round(attendance_days * 100 / expected_days, 2) if expected_days else 0
+        stats["attendance_rate"] = round(attendance_days * 100 / expected_days, 2) if expected_days else None
         payroll = payroll_rows[0] if payroll_rows else ()
-        stats["payroll_cost"] = payroll[6] if payroll and payroll[6] is not None else 0
-        stats["payroll_net"] = payroll[5] if payroll and payroll[5] is not None else 0
+        stats["payroll_cost"] = payroll[6] if payroll else None
+        stats["payroll_net"] = payroll[5] if payroll else None
         if has_permission("payroll.view") and payroll and payroll[6] is not None:
             employee_ids = [row[0] for row in db.query("SELECT l.MaNV FROM Luong l JOIN LuongKy k ON k.Nam=l.Nam AND k.Thang=l.Thang WHERE l.Nam=? AND l.Thang=? AND k.TrangThai=N'Đã khóa'", (today.year, today.month))[1]]
             sensitive_audit.record_many(employee_ids, "Luong", "view", session["user"]["user"])
@@ -56,7 +64,7 @@ def dashboard():
         "dashboard.html",
         stats=stats,
         trend=trend,
-        trend_max=max((float(row[3] or 0) for row in trend), default=0),
+        trend_max=max((row[3] or 0 for row in trend), default=0),
         cols=cols,
         rows=rows,
         admin=admin(),
