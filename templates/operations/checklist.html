@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% macro owner_select(owners, selected='') %}<select name="owner" required aria-label="Người phụ trách"><option value="">Chọn tài khoản</option>{% for account_id, code, name in owners %}<option value="{{ account_id }}" {% if account_id == selected %}selected{% endif %}>{{ name }} ({{ code }})</option>{% endfor %}</select>{% endmacro %}
+{% block title %}Checklist nhân viên{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Checklist nhân viên</h1><p>{{ name }}</p></div>{% if manage %}<a class="btn secondary" href="{{ url_for('employees.employee_records', manv=employee) }}">Hồ sơ nhân viên</a>{% endif %}</div>
+{% if manage %}<section class="panel"><div class="panel-head"><h2>Tạo checklist</h2></div><form method="post" class="data-form">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="form-grid">
+<label>Loại <select name="group"><option value="entry">Tiếp nhận</option><option value="exit">Nghỉ việc</option></select></label>
+<label>Người phụ trách {{ owner_select(owners) }}</label><label>Hạn xử lý <input type="date" name="due" value="{{ today.isoformat() }}" required></label>
+</div><div class="form-actions"><button class="btn primary" name="action" value="start">Tạo checklist</button></div></form></section>{% endif %}
+<section class="panel"><div class="panel-head"><h2>Danh sách công việc</h2></div><div class="table-wrap"><table>
+<thead><tr><th>Công việc</th><th>Phụ trách</th><th>Hạn</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
+{% for key, group, task, owner, due, finished, by, account_id in tasks %}<tr id="task-{{ key }}"><td>{{ task }}<small class="cell-note">{{ 'Tiếp nhận' if group == 'entry' else 'Nghỉ việc' }}</small></td><td>{{ owner }}{% if account_id is none and not finished %}<small class="cell-note">Chưa gắn tài khoản</small>{% endif %}</td><td>{{ due.strftime('%d/%m/%Y') }}</td><td><span class="status-tag {{ 'status-success' if finished else ('status-error' if due < today else '') }}">{{ 'Đã xong' if finished else (due_status(due, today) if due <= today else 'Đang xử lý') }}</span>{% if finished and by %}<small class="cell-note">{{ by }}</small>{% endif %}</td><td>
+{% if not finished %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="task" value="{{ key }}"><button class="btn secondary" name="action" value="done">Hoàn tất</button></form>
+{% if manage %}<details><summary>Đổi người hoặc hạn</summary><form method="post" class="data-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="task" value="{{ key }}">{{ owner_select(owners, account_id) }}<input type="date" name="due" aria-label="Hạn xử lý" required value="{{ due.isoformat() }}"><button class="btn secondary" name="action" value="assign">Lưu</button></form></details>{% endif %}{% endif %}
+</td></tr>{% else %}<tr><td colspan="5">Chưa có việc trong checklist.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}
