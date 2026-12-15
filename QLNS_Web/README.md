@@ -107,6 +107,10 @@ $env:TWILIO_FROM = "+1..."
 
 **Dashboard** là trang tổng quan dùng chung. Nhật ký kiểm toán và các tiện ích xuất tệp phục vụ các phân hệ. Hồ sơ nhân viên vẫn là nguồn dữ liệu chuẩn liên kết bằng MaNV.
 
+### Hướng dẫn sử dụng trong ứng dụng
+
+Sau khi đăng nhập, chọn **Hướng dẫn sử dụng** ở thanh bên hoặc mở `/huong-dan`. Mỗi tài khoản thấy các mục phù hợp với quyền đã cấp. Dùng mục lục để đến từng hướng dẫn và nút trong mục để mở màn hình thao tác.
+
 ### Employee Master Profile — mã nhân viên dùng chung
 
 `NhanVien.MaNV` là mã nội bộ chuẩn và được tạo bởi SQL Server; mã này không đổi khi sửa hồ sơ, đổi công việc hoặc nghỉ việc. `MaNVHT` là mã hiển thị, không dùng làm khóa liên kết. Tài khoản, chấm công, nghỉ phép, lương và hợp đồng hiện liên kết với cùng `MaNV`; module mới phải lưu khóa ngoại tới `NhanVien.MaNV`, không tạo bản hồ sơ nhân viên riêng.
@@ -136,6 +140,11 @@ Lưu khóa ở nơi quản lý bí mật an toàn và sao lưu tách biệt vớ
 Quản trị viên có thể tạo ca sáng/chiều/đêm, phân ca theo ngày và cấu hình ngày lễ/nghỉ. Khi một nhân viên có ca được phân trong kỳ, chỉ các ngày đã phân ca được xem là ngày làm dự kiến; hệ thống không tự suy đoán ca cho ngày chưa phân. Ngưỡng đi muộn dùng giờ bắt đầu và phút ân hạn của ca. Nếu kỳ chưa có phân ca, hệ thống dùng lịch tuần riêng của nhân viên hoặc cấu hình mặc định. Ngày lễ được loại khỏi ngày nghỉ không phép. Nhân viên gửi yêu cầu tăng ca, quản trị viên phê duyệt và xác nhận giờ thực tế; chỉ giờ đã xác nhận mới vào payroll khi tính lại kỳ lương nháp. Mỗi lần tính payroll lưu snapshot tổng giờ từ các cặp sự kiện vào/ra hoàn tất để đối soát; giờ này chưa tự làm thay đổi lương. Phần tiền tăng ca chỉ dùng giờ trong yêu cầu đã được xác nhận. Phụ cấp ngày lễ chưa được tính.
 
 ### Chấm công bằng khuôn mặt
+
+Đặt `FACE_ATTENDANCE_MODE=camera` trong `.env` và khởi động lại ứng dụng để chấm công qua camera cho tài khoản đang đăng nhập. Chế độ này chấp nhận bất kỳ khuôn mặt trực tiếp nào hoàn thành thử thách quay đầu và chớp mắt. Thiết bị chỉ gửi kết quả thử thách, không tạo hoặc gửi vector khuôn mặt. Nhật ký ghi nguồn `camera` và để trống điểm đối chiếu.
+
+Đặt `FACE_ATTENDANCE_MODE=match` để bật đối chiếu danh tính bằng mẫu đã đăng ký. Đây là chế độ mặc định khi chưa khai báo cấu hình.
+
 Ở trang **Chấm công**, mỗi nhân viên đăng nhập tài khoản cá nhân, xác nhận đồng ý rồi đăng ký mẫu từ ảnh hồ sơ đã lưu. Khi chấm công, nhân viên dùng camera trên chính thiết bị của mình, hoàn thành thử thách chuyển động và được đối chiếu với mẫu đã đăng ký; hệ thống chỉ ghi công sau khi nhận diện thành công. API chấm công khuôn mặt chỉ phục vụ tài khoản nhân viên tự chấm công, không cung cấp kiosk để quản trị viên chấm thay. Video được xử lý trên thiết bị, không gửi lên máy chủ; vector đặc trưng được gửi để đối chiếu và lưu trong database dưới dạng mã hóa. Người dùng có thể xóa mẫu đã đăng ký.
 
 
@@ -193,7 +202,7 @@ Muốn thêm loại mới: thêm một dòng vào `TYPES` trong `contracts.py` v
 
 Hợp đồng mới và nội dung do AI tạo được lưu là **Bản nháp**. Quản trị viên gửi HR/pháp chế duyệt, ghi nhận người duyệt, rồi tải lên bản PDF/DOCX đã ký cùng ngày ký để chuyển sang **Đã ký** hoặc **Còn hiệu lực**. Tải hoặc lưu bản AI không tự đổi trạng thái sang đã duyệt/đã ký. Hợp đồng được đồng bộ trạng thái hiệu lực theo ngày bắt đầu/kết thúc; trang Hợp đồng cảnh báo các mốc còn 30, 60 và 90 ngày.
 
-  Trong **Vòng đời**, quản trị viên có thể trả bản chờ duyệt kèm lý do chỉnh sửa, tạo bản nháp gia hạn/tái ký liên kết với hợp đồng trước, ghi nhận chấm dứt và tải phụ lục, quyết định thay đổi lương/chức vụ hoặc tài liệu liên quan. Hợp đồng đang hiệu lực tiếp tục có hiệu lực trong lúc bản gia hạn được soạn và duyệt; hợp đồng cũ chỉ chuyển sang **Đã gia hạn** sau khi bản mới được ký. Mỗi tệp có loại, phiên bản, người lập, người duyệt/ngày duyệt, ngày ký và ghi chú; thao tác được lưu trong lịch sử. Quyết định/Phụ lục chỉ hiện với nhân viên khi quản trị viên xác nhận đã ký. Tệp chính thức tối đa 10 MB, định dạng PDF hoặc DOCX.
+  Trong **Vòng đời**, quản trị viên có thể trả bản chờ duyệt kèm lý do chỉnh sửa, tạo bản nháp gia hạn/tái ký liên kết với hợp đồng trước, ghi nhận chấm dứt và tải phụ lục, quyết định thay đổi lương/chức vụ hoặc tài liệu liên quan. Hợp đồng cũ áp dụng theo thời hạn đã ký và chuyển sang **Đã gia hạn** khi hợp đồng mới đã ký và đến ngày hiệu lực. Mỗi tệp có loại, phiên bản, người lập, người duyệt/ngày duyệt, ngày ký và ghi chú; thao tác được lưu trong lịch sử. Quyết định/Phụ lục chỉ hiện với nhân viên khi quản trị viên xác nhận đã ký. Tệp chính thức tối đa 10 MB, định dạng PDF hoặc DOCX.
 
 Quản trị viên xem và tải mọi tài liệu. Tài khoản nhân viên chỉ xem hợp đồng và tệp chính thức đã ký thuộc hồ sơ của chính mình; bản nháp AI và tài liệu chưa ký bị chặn. Các tệp cũ trước khi có phân loại được xếp thành bản nháp AI để an toàn; muốn nhân viên xem, quản trị viên cần tải lại bản gốc đã ký qua quy trình Vòng đời.
 
@@ -217,7 +226,7 @@ Bảng lương có trạng thái **Nháp → Đã duyệt → Đã khóa**. Qu�
 
 Trang lương hỗ trợ tạo/duyệt chính sách thuế và bảo hiểm có phiên bản, hồ sơ cư trú/người phụ thuộc/đối tượng đóng theo ngày hiệu lực, khoản phụ cấp/thưởng/phạt/khấu trừ và snapshot đầu vào/kết quả cho từng dòng lương. Chính sách không có sẵn tỷ lệ pháp lý; phải được HR/kế toán điền căn cứ, cấu hình và duyệt. Khi thiếu chính sách hoặc hồ sơ cá nhân, hệ thống đánh dấu chưa có snapshot và không coi các số 0 là kết quả đã đối soát. Nguồn công/phép/tăng ca được lưu cùng snapshot; chỉnh nguồn làm kỳ nháp cần tính lại.
 
-Lương cơ bản dùng lịch sử công tác có ngày hiệu lực và phân bổ theo ngày lịch. Tiền tăng ca tính theo giờ đã được yêu cầu, duyệt và xác nhận; tổng giờ sự kiện chấm công giữ làm dữ liệu đối chiếu, không tự coi toàn bộ giờ làm là giờ tăng ca. Mỗi ngày hiệu lực có một chính sách toàn doanh nghiệp. Engine phân loại tăng ca theo ngày thường, ngày nghỉ tuần, ngày lễ và khung giờ ban đêm dựa trên lịch áp dụng. Chính sách theo nhóm vùng hoặc hợp đồng chưa được tách riêng. Xem [docs/PAYROLL_POLICY_GUIDE.md](docs/PAYROLL_POLICY_GUIDE.md) để biết cấu trúc và giới hạn.
+Kỳ lương lấy người có đợt làm việc giao với kỳ, kể cả người đã nghỉ hoặc tuyển lại. Dòng tính tự động ngoài kỳ được loại khi tính lại. Khoản điều chỉnh ngoài kỳ cần được đối soát trước. Kỳ mở lại phải tính lại, và mỗi dòng cần có kết quả theo chính sách đã duyệt trước khi duyệt hoặc khóa. Lương cơ bản dùng lịch sử công tác có ngày hiệu lực và phân bổ theo ngày lịch. Tiền tăng ca tính theo giờ đã được yêu cầu, duyệt và xác nhận. Engine phân loại tăng ca theo ngày thường, ngày nghỉ tuần, ngày lễ và khung giờ ban đêm dựa trên lịch áp dụng. Xem [docs/PAYROLL_POLICY_GUIDE.md](docs/PAYROLL_POLICY_GUIDE.md) để biết cấu trúc và giới hạn.
 
 Ma trận hiện hành có ba vai trò chính: `ADMIN` (`QuanTri`), `HR_ACCOUNTANT` (`NhanSuKeToan`) và `EMPLOYEE` (`NhanVien`). Quyền được kiểm tra phía máy chủ và khai báo tập trung trong `utils/permissions.py`. Các tên vai trò cũ `HR` và `KeToan` được ánh xạ sang Nhân sự/Kế toán; `QuanLy` được ánh xạ sang Nhân viên để tương thích tài khoản cũ. Phạm vi chi tiết theo từng trường dữ liệu và kiểm toán toàn bộ các đường đọc/xuất dữ liệu nhạy cảm vẫn cần kiểm thử tích hợp; việc ẩn nút giao diện không thay thế kiểm tra quyền tại route/API.
 
@@ -258,9 +267,39 @@ Quản lý ca hỗ trợ phân theo phòng ban cho một ngày, giờ bắt đ�
 
 ## KPI & thưởng hiệu suất
 
-Sau khi cập nhật mã nguồn, dừng web workers và chạy `& .\.venv\Scripts\python.exe migrate_db.py` bằng migration account để áp dụng các bảng và cập nhật schema `KPI_Chitieu`, `KPI_Danhgia`, `KPI_Chitiet`, `KPI_Thuong` (schema hiện tại `2026.11.26.4`), rồi khởi động lại ứng dụng.
+Sau khi cập nhật mã nguồn, dừng web workers và chạy `& .\.venv\Scripts\python.exe migrate_db.py` bằng migration account để áp dụng các bảng và cập nhật schema `KPI_Chitieu`, `KPI_Danhgia`, `KPI_Chitiet`, `KPI_Thuong`, rồi khởi động lại ứng dụng.
+
+### Cập nhật schema 2026.12.03.1
+
+Dừng web workers, chạy `& .\.venv\Scripts\python.exe migrate_db.py` bằng migration account, rồi khởi động lại ứng dụng. Phiên bản này lưu bộ đếm đăng nhập sai trong SQL Server và bổ sung lịch làm việc theo ngày hiệu lực. Khi nâng cấp, lịch tuần đang cấu hình được dùng làm mốc ban đầu cho dữ liệu cũ. Các lần chỉnh lịch sau nâng cấp áp dụng từ ngày lưu theo giờ Việt Nam.
+
+### Đối soát và vận hành nhân sự (schema 2026.12.03.2)
+
+Áp dụng migration bằng `& .\.venv\Scripts\python.exe -m database.migrate_db` với migration account rồi khởi động lại ứng dụng.
+
+- Trong **Bảng lương**, mở **Đối soát trước khóa lương** để kiểm tra thiếu lượt chấm, phép chờ, người nghỉ trong kỳ, chính sách và khoản điều chỉnh. Các khoản điều chỉnh chưa xác nhận sẽ chặn khóa kỳ.
+- **Nhắc việc** hiển thị các hồ sơ chờ theo quyền của tài khoản và thông báo khi đăng nhập nếu có việc đến hạn. Hợp đồng được nhắc trong vòng 30 ngày trước và sau ngày hết hạn tới người duyệt đang hoạt động, hoặc người lập. Việc checklist hiển thị cho đúng tài khoản phụ trách.
+- **Nhập Excel** hỗ trợ ba mẫu `.xlsx` cho nhân viên mới, phân ca và quỹ phép. Xem trước rồi xác nhận trong vòng 20 phút. Nếu bất kỳ dòng nào lỗi hoặc dữ liệu thay đổi sau khi xem trước, hãy tải lại tệp.
+- Trong **Hồ sơ điện tử**, mở **Checklist tiếp nhận / nghỉ việc** để tạo và giao việc, đặt hạn, đổi người hoặc đánh dấu hoàn tất.
+- **Chấm công theo ca** hiển thị các lượt đã gắn vào ca. Dữ liệu cũ vẫn xem được trong bảng chấm công theo ngày. Lượt mới ngoài phạm vi nhận diện ca vẫn lưu ở bảng ngày.
+- **Xác minh chữ ký số** dùng OpenSSL 3 và tệp chữ ký rời CMS DER `.p7s` cho đúng bản PDF/DOCX. Đặt `CONTRACT_SIGNATURE_CA_FILE` tới tệp PEM chứa CA tin cậy. Đặt `CONTRACT_OPENSSL` tới tệp thực thi nếu OpenSSL chưa có trong `PATH`. Kết quả kiểm tra nội dung và chuỗi chứng thư tại thời điểm xác minh. Tính năng này chưa hỗ trợ chữ ký nhúng trong PDF, tra cứu thu hồi trực tuyến hoặc dấu thời gian tin cậy.
+
+### Tính lại kỳ lương khi dữ liệu nguồn thay đổi (schema 2026.12.03.3)
+
+Chạy `& .\.venv\Scripts\python.exe -m database.migrate_db` bằng tài khoản migration trước khi bật lại ứng dụng. Lần nâng cấp đầu tiên đánh dấu các kỳ đã tính nhưng chưa khóa là cần tính lại. Sau nâng cấp, thay đổi công, phép đã duyệt, ca, tăng ca hoặc thời gian làm việc chỉ đánh dấu các kỳ liên quan. Với kỳ đã duyệt cần mở lại, tính lại và phê duyệt trước khi khóa. Kỳ đã khóa giữ nguyên kết quả.
+
+### Sửa giờ và tính chuyên cần theo ca (schema 2026.12.04.1)
+
+Chạy migration trước khi mở lại ứng dụng. Trong **Khiếu nại chấm công đang chờ**, chọn ca cần sửa và điền giờ đã xác minh. Ô bỏ trống giữ giờ hiện có. Tổng hợp công ngày và báo cáo chuyên cần tính đi muộn, về sớm riêng cho từng ca. Migration cập nhật số phút cũ ở các ngày đã có đủ cặp lượt gắn ca. Lượt cũ đã thay thế được giữ trong lịch sử. Những ngày nhiều ca chỉ có tổng giờ vào/ra cũ sẽ hiển thị thiếu lượt nếu chưa xác định được đủ từng ca.
 
 Quản trị viên và Nhân sự/Kế toán có thể thiết lập chỉ tiêu theo phòng ban hoặc cá nhân, lập kỳ đánh giá tháng (`YYYY-MM`), quý (`YYYY-Q1`…`YYYY-Q4`) hoặc năm (`YYYY`), nhập kết quả, chấm và xác nhận. Trọng số các chỉ tiêu áp dụng cho mỗi nhân viên phải bằng 100%. Điểm hoàn thành từng chỉ tiêu bằng kết quả thực tế chia mục tiêu; tỷ lệ mỗi chỉ tiêu và tổng điểm KPI được giới hạn tối đa 120. Mức thưởng mặc định: dưới 50 điểm 0%, 50–dưới 70 là 2%, 70–dưới 85 là 5%, 85–dưới 100 là 8%, từ 100 điểm là 10%; HR có thể điều chỉnh tỷ lệ trong mục KPI. Thưởng được tính trên lương cơ bản lưu tại lúc lập đánh giá và thêm thành khoản thu nhập chịu thuế vào tháng kết thúc kỳ (quý/năm vào tháng cuối kỳ); kỳ lương đã duyệt/khóa sẽ không nhận khoản mới. Nhân viên chỉ xem và cập nhật kết quả KPI của chính mình; HR/Admin quản lý toàn bộ. Mỗi chỉ tiêu chọn chiều càng cao hoặc càng thấp càng tốt; HR có thể trả phiếu kèm phản hồi để nhân viên cập nhật lại trước khi xác nhận. Thưởng KPI dùng mã đánh giá duy nhất trong `PayrollItem.KPIReviewId` để tránh chuyển trùng và hiển thị trạng thái đã/chưa chuyển sang bảng lương. Báo cáo có xếp hạng nhân viên, so sánh phòng ban, điểm trung bình và tổng thưởng theo tháng.
+
+### Xác minh công, thưởng KPI và phát hành lương (schema 2026.12.05.1)
+
+- Để chỉ phản hồi khiếu nại, giữ trạng thái làm việc và để trống giờ vào/ra. Bảng công giữ nguyên.
+- Dùng **Thu hồi xác nhận KPI** trong kỳ lương nháp để thu hồi khoản thưởng đã chuyển lương và đưa phiếu về trạng thái **Đã chấm**.
+- Khi nâng cấp, các kỳ đã tính theo chính sách nhưng chưa khóa được đánh dấu cần tính lại để đối chiếu hồ sơ thuế. Với kỳ đã duyệt, mở lại, tính và duyệt trước khi khóa.
+- Checklist dùng mã tài khoản cố định. Việc cũ chưa thể liên kết với tài khoản hiện tại sẽ hiện **Chưa gắn tài khoản** để Nhân sự giao lại.
 
 ## Chấm công cá nhân và tổng hợp tháng
 

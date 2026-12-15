@@ -113,20 +113,17 @@ REPORTS = {
     "Chi phí nhân sự (kỳ lương đã khóa)": (None, ()),
 }
 ATTENDANCE_PROGRESS_SQL = """WITH EffectiveEvents AS (
-       SELECT e.MaNV,e.NgayCong,e.MaSuKien,e.ThoiDiem,e.LoaiSuKien
-       FROM ChamCongSuKien e
+       SELECT e.MaNV,e.NgayCong,e.MaPhanCa,e.MaSuKien,e.ThoiDiem,e.LoaiSuKien
+       FROM ChamCongSuKienHieuLuc e
        JOIN ChamCong c ON c.MaNV=e.MaNV AND c.Ngay=e.NgayCong
        WHERE e.NgayCong>=? AND e.NgayCong<DATEADD(month,1,?)
-         AND e.LoaiSuKien IN (N'in',N'out')
          AND c.TrangThai IN (N'Đi làm',N'Đi muộn')
-         AND e.MaSuKien>ISNULL((SELECT MAX(x.MaSuKien) FROM ChamCongSuKien x
-             WHERE x.MaNV=e.MaNV AND x.NgayCong=e.NgayCong AND x.LoaiSuKien=N'delete'),0)
    ), AttendanceDays AS (
        SELECT DISTINCT MaNV,NgayCong FROM EffectiveEvents WHERE LoaiSuKien=N'in'
    ), OrderedEvents AS (
        SELECT MaNV,NgayCong,LoaiSuKien,ThoiDiem,
-           LEAD(LoaiSuKien) OVER(PARTITION BY MaNV,NgayCong ORDER BY MaSuKien) AS NextType,
-           LEAD(ThoiDiem) OVER(PARTITION BY MaNV,NgayCong ORDER BY MaSuKien) AS NextTime
+           LEAD(LoaiSuKien) OVER(PARTITION BY MaNV,NgayCong,MaPhanCa ORDER BY ThoiDiem,MaSuKien) AS NextType,
+           LEAD(ThoiDiem) OVER(PARTITION BY MaNV,NgayCong,MaPhanCa ORDER BY ThoiDiem,MaSuKien) AS NextTime
        FROM EffectiveEvents
    ), EventHours AS (
        SELECT MaNV,NgayCong,SUM(DATEDIFF(SECOND,ThoiDiem,NextTime))/3600.0 AS HoursWorked

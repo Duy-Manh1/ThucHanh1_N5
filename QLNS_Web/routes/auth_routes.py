@@ -10,12 +10,13 @@ import os
 import re
 import secrets
 import smtplib
-import time
 from database import db
-from utils.permissions import ASSIGNABLE_ROLES, ROLE_ID_BY_CODE, ROLE_LABELS
+from utils.permissions import ASSIGNABLE_ROLES, ROLE_ID_BY_CODE, ROLE_LABELS, role_can
 from utils.decorators import login_required
 from services.common_service import _EMAIL_RE, _safe_error, _utcnow, admin, system_admin
-from services.auth_service import (LOGIN_LOCK_SECONDS, LOGIN_MAX_FAILS, _login_fails, _login_locked, _otp_can_send, _otp_clear, _otp_fail, _otp_get, _otp_hash, _otp_put)
+from services.auth_service import (authenticate, _otp_can_send, _otp_clear, _otp_fail, _otp_get, _otp_hash, _otp_put)
+from services.attendance.attendance_service import today_vietnam
+from services.operations_service import assigned_contracts, due_checklist_count
 
 bp = Blueprint('accounts', __name__)
 
@@ -389,16 +390,8 @@ def change_password():
 def login():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
-        key = (request.remote_addr, username.lower())
-        wait = _login_locked(key)
-        if wait:
-            flash(
-                f"Đăng nhập sai quá {LOGIN_MAX_FAILS} lần. Vui lòng thử lại sau {wait} giây.",
-                "error",
-            )
-            return render_template("auth/login.html")
         try:
-            u = auth.login(username, request.form.get("password", ""))
+            u, wait = authenticate(username, request.form.get("password", ""), request.remote_addr)
         except Exception:
             current_app.logger.exception("Login database error")
             flash(
@@ -406,16 +399,22 @@ def login():
                 "error",
             )
             return render_template("auth/login.html")
+        if wait:
+            flash(f"Đăng nhập tạm bị giới hạn. Vui lòng thử lại sau {wait} giây.", "error")
+            response = current_app.make_response((render_template("auth/login.html"), 429))
+            response.headers["Retry-After"] = str(wait)
+            return response
         if u:
-            _login_fails.pop(key, None)
             session.clear()  # cấp phiên mới sau khi đăng nhập
             session["user"] = u
+            try:
+                today = today_vietnam()
+                due = due_checklist_count(db, u['user'], today)
+                contracts = len(assigned_contracts(db, u['user'], today, role_can(u['role'], 'contracts.approve'))) if role_can(u['role'], 'contracts.view') else 0
+                if due or contracts:
+                    flash(f'Nhắc việc: {due} việc đến hạn hoặc quá hạn, {contracts} hợp đồng cần xem. Mở Nhắc việc để xử lý.', 'info')
+            except Exception:
+                current_app.logger.exception('Could not load reminders after login')
             return redirect(url_for("dashboard.dashboard"))
-        if len(_login_fails) > 5000:  # tránh bộ nhớ phình ra khi bị dò mật khẩu hàng loạt
-            cutoff = time.time() - LOGIN_LOCK_SECONDS
-            for stale in [k for k, (_, ts) in _login_fails.items() if ts < cutoff]:
-                del _login_fails[stale]
-        n = _login_fails.get(key, (0, 0))[0] + 1
-        _login_fails[key] = (n, time.time())
         flash("Tên đăng nhập hoặc mật khẩu không đúng.", "error")
     return render_template("auth/login.html")

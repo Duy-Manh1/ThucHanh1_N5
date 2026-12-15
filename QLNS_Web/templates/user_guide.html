@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block title %}Hướng dẫn sử dụng · QLNS{% endblock %}
+{% block page_styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/user-guide.css') }}">{% endblock %}
+{% block content %}
+    <div class="page-heading guide-heading" id="huong-dan">
+        <div>
+            <h1>Hướng dẫn sử dụng</h1>
+            <p>Xem các thao tác dành cho tài khoản {{ role_label }}.</p>
+        </div>
+    </div>
+    <div class="guide-layout">
+        <nav class="panel guide-index" aria-labelledby="guide-index-heading">
+            <h2 id="guide-index-heading">Mục lục</h2>
+            <ul>
+                {% for topic, title, href, link, steps in sections %}
+                    <li><a href="#{{ topic }}">{{ title }}</a></li>
+                {% endfor %}
+            </ul>
+        </nav>
+        <div class="guide-topics">
+            {% for topic, title, href, link, steps in sections %}
+                <section class="panel guide-topic" id="{{ topic }}" aria-labelledby="{{ topic }}-title">
+                    <div class="panel-head">
+                        <h2 id="{{ topic }}-title">{{ title }}</h2>
+                        <a class="btn secondary" href="{{ href }}">{{ link }}</a>
+                    </div>
+                    <ol>
+                        {% for step in steps %}<li>{{ step }}</li>{% endfor %}
+                    </ol>
+                </section>
+            {% endfor %}
+            <a href="#huong-dan">Về đầu trang ↑</a>
+        </div>
+    </div>
+{% endblock %}

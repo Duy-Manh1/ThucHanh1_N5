@@ -1,0 +1,133 @@
+{% set user = session.user %}
+{% set endpoint = request.endpoint %}
+{% set employee_id = user.get('manv') %}
+{% set own_record = employee_id and request.view_args and request.view_args.get('manv') == employee_id %}
+{% set attendance_admin = has_permission('attendance.manage') %}
+{% set can_attendance = attendance_admin or (employee_id and has_permission('self.attendance')) %}
+{% set can_import = has_permission('employees.create') or attendance_admin or has_permission('leave.manage_quota') %}
+{% set can_payroll = has_permission('payroll.view') %}
+{% set can_personal_payroll = employee_id and has_permission('self.payroll') %}
+{% set can_kpi = has_permission('kpi.view_all') or has_permission('kpi.view_own') %}
+{% set can_audit = has_permission('audit.view') %}
+{% set can_accounts = has_permission('accounts.manage') %}
+{% set can_retention = has_permission('records.manage') %}
+
+{% macro link(href, icon, label, within=false) -%}
+    {% set current = request.path == href %}
+    <a class="nav{% if current or within %} is-active{% endif %}" {% if current %}aria-current="page"{% elif within %}aria-current="location"{% endif %} href="{{ href }}">
+        <span class="nav-icon" aria-hidden="true">{{ icon }}</span><span>{{ label }}</span>
+    </a>
+{%- endmacro %}
+
+{% macro group(key, label, icon, active) -%}
+    <details class="nav-group" data-nav-group="{{ key }}"{% if active %} open{% endif %}>
+        <summary>
+            <span class="nav-icon" aria-hidden="true">{{ icon }}</span>
+            <span>{{ label }}</span>
+            <span class="nav-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="nav-group-links">{{ caller() }}</div>
+    </details>
+{%- endmacro %}
+
+<nav class="nav-scroll" aria-label="Các trang">
+    <div class="nav-shortcuts">
+        {% if has_permission('reports.hr') %}
+            {{ link(url_for('dashboard.dashboard'), '⌂', 'Tổng quan') }}
+        {% endif %}
+        {% if has_permission('employees.view') %}
+            {{ link(url_for('departments.module', key='nhanvien'), '♙', 'Nhân viên', request.path.startswith('/nhanvien/') and endpoint != 'employees.employee_record_retention' and not (own_record and endpoint in ('employees.employee_records', 'employees.lich_su_cong_tac'))) }}
+        {% endif %}
+        {% if can_attendance %}
+            {{ link(url_for('attendance.chamcong'), '◷', 'Chấm công') }}
+        {% endif %}
+        {% if can_payroll %}
+            {{ link(url_for('payroll.luong'), '₫', 'Bảng lương', endpoint == 'payroll.salary_slip') }}
+        {% endif %}
+        {% if has_permission('reports.hr') or has_permission('self.attendance') or has_permission('self.leave') or has_permission('self.payroll') %}
+            {{ link(url_for('reports.baocao'), '▥', 'Báo cáo') }}
+        {% endif %}
+        {{ link(url_for('operations.inbox'), '◴', 'Nhắc việc') }}
+    </div>
+
+    <div class="nav-groups">
+        {% if has_permission('organization.manage') %}
+            {% set organization_active = request.path in ('/phongban', '/donvi', '/vitri', '/chucvu') or endpoint in ('departments.to_chuc', 'employees.dieuchuyen') %}
+            {% call group('organization', 'Cơ cấu tổ chức', '▦', organization_active) %}
+                {{ link(url_for('departments.module', key='donvi'), '⌂', 'Đơn vị') }}
+                {{ link(url_for('departments.module', key='phongban'), '▦', 'Phòng ban') }}
+                {{ link(url_for('departments.module', key='chucvu'), '✳', 'Chức vụ') }}
+                {{ link(url_for('departments.module', key='vitri'), '▤', 'Vị trí công việc') }}
+                {{ link(url_for('departments.to_chuc'), '⌘', 'Sơ đồ tổ chức') }}
+                {% if has_permission('employees.edit') %}
+                    {{ link(url_for('employees.dieuchuyen'), '⇄', 'Điều chuyển') }}
+                {% endif %}
+            {% endcall %}
+        {% endif %}
+        {% if can_attendance or has_permission('leave.view_all') or has_permission('self.leave') %}
+            {% set work_active = endpoint in ('attendance.workforce_shifts', 'attendance.overtime_requests', 'attendance.attendance_anomalies', 'operations.attendance_shifts', 'leave.nghiphep') %}
+            {% call group('work', 'Lịch công và nghỉ', '◷', work_active) %}
+                {% if can_attendance %}
+                    {{ link(url_for('attendance.workforce_shifts'), '◴', 'Lịch và phân ca') }}
+                    {{ link(url_for('operations.attendance_shifts'), '◷', 'Chấm công theo ca') }}
+                    {{ link(url_for('attendance.overtime_requests'), '↗', 'Đăng ký tăng ca') }}
+                {% endif %}
+                {% if has_permission('leave.view_all') or has_permission('self.leave') %}
+                    {{ link(url_for('leave.nghiphep'), '▧', 'Đơn nghỉ và quỹ phép') }}
+                {% endif %}
+                {% if attendance_admin %}
+                    {{ link(url_for('attendance.attendance_anomalies'), '!', 'Cảnh báo chấm công') }}
+                {% endif %}
+            {% endcall %}
+        {% endif %}
+        {% if has_permission('contracts.view') %}
+            {% call group('contracts', 'Hợp đồng', '▤', request.path.startswith('/hopdong')) %}
+                {{ link(url_for('departments.module', key='hopdong'), '▤', 'Quản lý hợp đồng', endpoint == 'contracts.vong_doi') }}
+                {{ link(url_for('contracts.soan'), '✎', 'Soạn hợp đồng', endpoint == 'contracts.soan') }}
+            {% endcall %}
+        {% elif employee_id %}
+            {{ link(url_for('contracts.cua_toi'), '▤', 'Hợp đồng của tôi') }}
+        {% endif %}
+        {% if can_kpi or can_payroll or can_personal_payroll %}
+            {% call group('payroll', 'Lương và hiệu suất', '₫', endpoint in ('kpi.dashboard', 'operations.payroll_review', 'payroll.my_salary_slip')) %}
+                {% if can_payroll %}
+                    {{ link(url_for('operations.payroll_review'), '✓', 'Đối soát bảng lương') }}
+                {% endif %}
+                {% if can_kpi %}
+                    {{ link(url_for('kpi.dashboard'), '◎', 'KPI và thưởng') }}
+                {% endif %}
+                {% if can_personal_payroll %}
+                    {{ link(url_for('payroll.my_salary_slip'), '₫', 'Phiếu lương của tôi') }}
+                {% endif %}
+            {% endcall %}
+        {% endif %}
+        {% if can_import or can_accounts or can_audit or can_retention %}
+            {% call group('admin', 'Công cụ quản lý', '⊞', endpoint in ('operations.excel', 'accounts.taikhoan', 'reports.sensitive_access_audit', 'employees.employee_record_retention')) %}
+                {% if can_import %}
+                    {{ link(url_for('operations.excel'), '▦', 'Nhập Excel') }}
+                {% endif %}
+                {% if can_accounts %}
+                    {{ link(url_for('accounts.taikhoan'), '◉', 'Tài khoản và vai trò') }}
+                {% endif %}
+                {% if can_audit %}
+                    {{ link(url_for('reports.sensitive_access_audit'), '◷', 'Nhật ký truy cập') }}
+                {% endif %}
+                {% if can_retention %}
+                    {{ link(url_for('employees.employee_record_retention'), '▤', 'Hạn lưu hồ sơ') }}
+                {% endif %}
+            {% endcall %}
+        {% endif %}
+        {% if employee_id and has_permission('self.profile') %}
+            {% call group('profile', 'Cá nhân', '♙', endpoint == 'employees.employee_self_profile' or (own_record and endpoint in ('employees.employee_records', 'employees.lich_su_cong_tac'))) %}
+                {{ link(url_for('employees.employee_self_profile'), '♙', 'Hồ sơ cá nhân') }}
+                {{ link(url_for('employees.lich_su_cong_tac', manv=employee_id), '◷', 'Lịch sử công tác') }}
+                {{ link(url_for('employees.employee_records', manv=employee_id), '▤', 'Hồ sơ điện tử của tôi') }}
+            {% endcall %}
+        {% endif %}
+    </div>
+
+    <div class="nav-support">
+        {{ link(url_for('dashboard.user_guide'), '?', 'Hướng dẫn sử dụng') }}
+        {{ link(url_for('accounts.change_password'), '⌑', 'Đổi mật khẩu') }}
+    </div>
+</nav>

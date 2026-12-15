@@ -39,20 +39,6 @@ app.register_blueprint(contracts_bp)
 
 
 
-# Endpoint ghi dữ liệu nguồn của bảng lương; thay đổi thành công sẽ làm bảng lương nháp hết hiệu lực.
-_PAYROLL_SOURCE_ENDPOINTS = frozenset(
-    {
-        "chamcong",
-        "nghiphep",
-        "overtime_requests",
-        "workforce_shifts",
-        "dieuchuyen",
-        "face_enroll",
-        "face_delete",
-        "face_scan",
-    }
-)
-
 
 
 
@@ -202,29 +188,6 @@ def _check_schema_readiness():
         )
 
 
-@app.after_request
-def _invalidate_draft_payroll_after_source_change(response):
-    endpoint = request.endpoint or ""
-    endpoint_name = endpoint.rsplit(".", 1)[-1]
-    module_key = (request.view_args or {}).get("key")
-    source_changed = (
-        request.method == "POST"
-        and response.status_code < 400
-        and (
-            endpoint_name in _PAYROLL_SOURCE_ENDPOINTS
-            or (endpoint_name == "module" and module_key == "nhanvien")
-        )
-    )
-    if source_changed:
-        try:
-            db.execute(
-                "UPDATE LuongKy SET TinhLuc=NULL,PhienBan=PhienBan+1 WHERE TrangThai=N'Nháp' AND TinhLuc IS NOT NULL AND EXISTS(SELECT 1 FROM Luong l WHERE l.Nam=LuongKy.Nam AND l.Thang=LuongKy.Thang)"
-            )
-        except Exception:
-            app.logger.exception("Could not invalidate draft payroll after source-data update")
-    return response
-
-
 @app.before_request
 def _validate_session_version():
     user = session.get("user")
@@ -361,8 +324,9 @@ from routes.leave_routes import bp as leave_bp
 from routes.payroll_routes import bp as payroll_bp
 from routes.report_routes import bp as reports_bp
 from routes.kpi_routes import bp as kpi_bp
+from routes.operations_routes import bp as operations_bp
 
-for _blueprint in (accounts_bp, dashboard_bp, departments_bp, employees_bp, attendance_bp, leave_bp, payroll_bp, reports_bp, kpi_bp):
+for _blueprint in (accounts_bp, dashboard_bp, departments_bp, employees_bp, attendance_bp, leave_bp, payroll_bp, reports_bp, kpi_bp, operations_bp):
     app.register_blueprint(_blueprint)
 
 from utils.error_handlers import register_error_handlers

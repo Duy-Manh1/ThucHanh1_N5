@@ -11,7 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng unixodbc \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg openssl tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng unixodbc \
     && curl -fsSLo /tmp/packages-microsoft-prod.deb https://packages.microsoft.com/config/debian/12/packages-microsoft-prod.deb \
     && dpkg -i /tmp/packages-microsoft-prod.deb \
     && ACCEPT_EULA=Y apt-get update \

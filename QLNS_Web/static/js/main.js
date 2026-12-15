@@ -8,6 +8,18 @@
         if (image.complete) showLoadedImage();
     });
 
+    const passwordToggle = document.querySelector('[data-password-toggle]');
+    if (passwordToggle) {
+        const password = document.getElementById(passwordToggle.getAttribute('aria-controls'));
+        passwordToggle.hidden = false;
+        passwordToggle.addEventListener('click', () => {
+            const show = password.type === 'password';
+            password.type = show ? 'text' : 'password';
+            passwordToggle.textContent = show ? 'Ẩn' : 'Hiện';
+            passwordToggle.setAttribute('aria-label', show ? 'Ẩn mật khẩu' : 'Hiện mật khẩu');
+        });
+    }
+
     if (token) {
         document.addEventListener('submit', (event) => {
             const form = event.target;
@@ -85,29 +97,72 @@
         window.setInterval(updateClock, 1000);
     }
 
+    const sectionPage = document.querySelector('[data-page-sections]');
+    const pageHeading = sectionPage?.querySelector(':scope > .page-heading');
+    const sectionTitles = sectionPage?.querySelectorAll(':scope > .panel > .panel-head h2');
+    if (pageHeading && sectionTitles.length >= 4) {
+        const index = document.createElement('details');
+        index.className = 'page-sections';
+        const summary = document.createElement('summary');
+        summary.textContent = 'Các mục trên trang';
+        const links = document.createElement('nav');
+        links.setAttribute('aria-label', 'Các mục trên trang');
+        sectionTitles.forEach((title, position) => {
+            if (!title.id) title.id = `page-section-${position + 1}`;
+            title.tabIndex = -1;
+            const link = document.createElement('a');
+            link.href = `#${title.id}`;
+            link.textContent = title.textContent.trim();
+            link.addEventListener('click', () => { index.open = false; });
+            links.append(link);
+        });
+        index.append(summary, links);
+        pageHeading.after(index);
+    }
+    document.querySelectorAll('.table-wrap').forEach(region => {
+        const table = region.querySelector('table');
+        if (!table) return;
+        const heading = region.closest('.panel, .report-surface')?.querySelector('h2, h3');
+        region.setAttribute('role', 'region');
+        region.setAttribute('aria-label', heading?.textContent.trim() || 'Bảng dữ liệu');
+        const update = () => {
+            if (region.scrollWidth > region.clientWidth + 1) region.tabIndex = 0;
+            else region.removeAttribute('tabindex');
+        };
+        const observer = new ResizeObserver(update);
+        observer.observe(region);
+        observer.observe(table);
+        update();
+    });
+
     const menu = document.querySelector('.menu-toggle');
     if (!menu) return;
 
-    const closeMenu = () => {
-        document.body.classList.remove('nav-open');
-        menu.setAttribute('aria-expanded', 'false');
-        menu.setAttribute('aria-label', 'Mở điều hướng');
-    };
-
-    menu.addEventListener('click', () => {
-        const isOpen = document.body.classList.toggle('nav-open');
+    const sidebar = document.getElementById('primary-navigation');
+    const content = document.getElementById('main-content');
+    const skip = document.querySelector('.skip-link');
+    const close = sidebar.querySelector('.nav-close');
+    const backdrop = document.querySelector('.nav-backdrop');
+    const mobile = window.matchMedia('(max-width: 760px)');
+    const setMenu = (open, restoreFocus = false) => {
+        const isOpen = mobile.matches && open;
+        document.body.classList.toggle('nav-open', isOpen);
         menu.setAttribute('aria-expanded', String(isOpen));
         menu.setAttribute('aria-label', isOpen ? 'Đóng điều hướng' : 'Mở điều hướng');
-    });
-
-    document.body.addEventListener('click', (event) => {
-        if (event.target === document.body && document.body.classList.contains('nav-open')) closeMenu();
-    });
-    document.querySelectorAll('.sidebar .nav').forEach((link) => link.addEventListener('click', closeMenu));
+        sidebar.inert = mobile.matches && !isOpen;
+        content.inert = isOpen;
+        skip.inert = isOpen;
+        backdrop.hidden = !isOpen;
+        if (isOpen) close.focus({ preventScroll: true });
+        else if (restoreFocus && mobile.matches) menu.focus();
+    };
+    const closeMenu = () => setMenu(false, true);
+    menu.addEventListener('click', () => setMenu(true));
+    close.addEventListener('click', closeMenu);
+    backdrop.addEventListener('click', closeMenu);
     document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') closeMenu();
+        if (event.key === 'Escape' && document.body.classList.contains('nav-open')) closeMenu();
     });
-    window.addEventListener('resize', () => {
-        if (window.innerWidth > 760) closeMenu();
-    });
+    mobile.addEventListener('change', () => setMenu(false));
+    setMenu(false);
 })();
