@@ -23,15 +23,15 @@ def load_attendance_anomalies(year, month, as_of=None):
     ORDER BY n.HoTen"""
     people = db.query(
         sql,
-        (start, following, start, following, start, following),
+        (start, following, start, following),
     )[1]
     daily = db.query(
         "SELECT MaNV,Ngay,MIN(GioVao),MAX(GioRa),MAX(SoPhutLamViec),COUNT(*) "
         "FROM ChamCong WHERE Ngay>=? AND Ngay<? GROUP BY MaNV,Ngay "
         "HAVING COUNT(*)>1 OR MAX(SoPhutLamViec)>960 OR "
-        "SUM(CASE WHEN TrangThai IN (N'Đi làm',N'Đi muộn') AND Ngay<CAST(GETDATE() AS DATE) "
+        "SUM(CASE WHEN TrangThai IN (N'Đi làm',N'Đi muộn') AND Ngay<? "
         "AND (GioVao IS NULL OR GioRa IS NULL) THEN 1 ELSE 0 END)>0",
-        (start, following),
+        (start, following, as_of),
     )[1]
     shift_punches = db.query(
         "SELECT c.MaNV,c.Ngay,c.GioVao,c.GioRa,COALESCE(p.GioBatDauOverride,s.GioBatDau),"

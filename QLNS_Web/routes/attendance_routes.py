@@ -1,19 +1,23 @@
-﻿from flask import Blueprint, current_app, flash, jsonify, make_response, redirect, render_template, request, session, url_for
+from flask import Blueprint, current_app, flash, jsonify, make_response, redirect, render_template, request, session, url_for
 from cryptography.fernet import InvalidToken
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
+from datetime import time as datetime_time
 import config
 import hmac
 import json
 import math
 import re
 import secrets
-import time
+from time import time as unix_time
 from config import FACE_MATCH_THRESHOLD
 from database import db
 from utils.decorators import login_required
 from services.common_service import _parse_iso_date, _safe_error, admin, has_permission
+from services.attendance.work_schedule import expected_days_cte
 from services.attendance.leave_service import _leave_days
-from services.attendance.attendance_service import (_attendance_deviation_minutes, _attendance_work_date, _audit_attendance, _face_cipher, _observed_overtime_hours, _parse_optional_shift_time, _purge_expired_face_templates, _record_attendance_cycle, _record_attendance_event, _sync_attendance_work_minutes, _validate_employee_shift_assignment, face_employee_id, face_payload, now_vietnam, today_vietnam)
+from services.attendance.leave_service import EFFECTIVE_LEAVE_SQL
+from services.attendance.attendance_correction import resolve_attendance_complaint
+from services.attendance.attendance_service import (_attendance_work_date, _audit_attendance, _face_cipher, _lock_attendance_day, _observed_overtime_hours, _parse_optional_shift_time, _purge_expired_face_templates, _record_attendance_cycle, _record_attendance_event, _validate_employee_shift_assignment, face_employee_id, face_payload, now_vietnam, today_vietnam, valid_face_csrf)
 from services.ai.ai_service import AIRateLimitError, AIUnavailableError, call_ai
 from services.ai.attendance_anomaly_service import load_attendance_anomalies
 
@@ -100,9 +104,7 @@ def face_delete():
     if admin():
         return jsonify(error="Quản lý mẫu khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
     data = request.get_json(silent=True) or {}
-    if not hmac.compare_digest(
-        request.headers.get("X-Face-CSRF", ""), session.get("face_csrf", "")
-    ):
+    if not valid_face_csrf():
         return jsonify(error="Phiên làm việc hết hạn. Hãy tải lại trang."), 400
     try:
         manv = face_employee_id(data)
@@ -126,14 +128,16 @@ def face_delete():
 @bp.route("/api/chamcong/face/challenge", methods=["POST"])
 @login_required
 def face_challenge():
-    if admin():
+    if admin() or not has_permission("self.attendance"):
         return jsonify(error="Chấm công khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
-    if not hmac.compare_digest(
-        request.headers.get("X-Face-CSRF", ""), session.get("face_csrf", "")
-    ):
+    if not valid_face_csrf():
         return jsonify(error="Phiên làm việc hết hạn. Hãy tải lại trang."), 400
     own_id = int(session.get("user", {}).get("manv") or 0)
-    if not own_id or not db.scalar("SELECT COUNT(*) FROM NhanVienKhuonMat WHERE MaNV=?", (own_id,)):
+    if not own_id:
+        return jsonify(error="Tài khoản chưa gắn với hồ sơ nhân viên."), 409
+    if config.FACE_ATTENDANCE_MODE == "match" and not db.scalar(
+        "SELECT COUNT(*) FROM NhanVienKhuonMat WHERE MaNV=?", (own_id,)
+    ):
         return jsonify(error="Tài khoản chưa có mẫu khuôn mặt. Hãy đăng ký mẫu trước."), 409
     sequence = ["left", "right"]
     secrets.SystemRandom().shuffle(sequence)
@@ -141,7 +145,7 @@ def face_challenge():
     session["face_live_challenge"] = {
         "nonce": nonce,
         "sequence": sequence,
-        "expires": time.time() + 90,
+        "expires": unix_time() + 90,
     }
     return jsonify(nonce=nonce, sequence=sequence, expires_in=90), 200
 
@@ -249,7 +253,19 @@ def workforce_shifts():
                         row[9], row[4], row[6], row[7], bool(row[8]), (row[0], row[1])
                     )
                     db.execute(
-                        "SET XACT_ABORT ON; BEGIN TRAN; UPDATE PhanCaNhanVien SET MaCa=CASE WHEN MaPhanCa=? THEN ? ELSE ? END,GioBatDauOverride=CASE WHEN MaPhanCa=? THEN ? ELSE ? END,GioKetThucOverride=CASE WHEN MaPhanCa=? THEN ? ELSE ? END WHERE MaPhanCa IN (?,?) AND ((MaPhanCa=? AND MaNV=?) OR (MaPhanCa=? AND MaNV=?)); IF @@ROWCOUNT<>2 THROW 51031,'Shift assignments changed after approval.',1; UPDATE YeuCauDoiCa SET TrangThai=N'Đã đổi',NguoiDuyet=?,DuyetLuc=SYSUTCDATETIME(),PhanHoi=? WHERE MaYeuCau=? AND TrangThai=N'Chờ duyệt'; IF @@ROWCOUNT<>1 THROW 51032,'Swap request has already changed.',1; INSERT INTO NhatKyDoiCa(MaYeuCau,ThaoTac,TrangThaiCu,TrangThaiMoi,NguoiThucHien,LyDo) VALUES(?,N'approve',N'Chờ duyệt',N'Đã đổi',?,?); COMMIT;",
+                        """SET XACT_ABORT ON; BEGIN TRAN;
+                        UPDATE PhanCaNhanVien SET MaCa=CASE WHEN MaPhanCa=? THEN ? ELSE ? END,
+                            GioBatDauOverride=CASE WHEN MaPhanCa=? THEN ? ELSE ? END,
+                            GioKetThucOverride=CASE WHEN MaPhanCa=? THEN ? ELSE ? END
+                        WHERE MaPhanCa IN (?,?) AND ((MaPhanCa=? AND MaNV=?) OR (MaPhanCa=? AND MaNV=?));
+                        IF @@ROWCOUNT<>2 THROW 51031,'Shift assignments changed after approval.',1;
+                        IF EXISTS(SELECT 1 FROM ChamCongSuKien WHERE MaPhanCa IN (?,?))
+                            THROW 51033,N'Không thể đổi ca đã có lượt chấm công.',1;
+                        UPDATE YeuCauDoiCa SET TrangThai=N'Đã đổi',NguoiDuyet=?,DuyetLuc=SYSUTCDATETIME(),PhanHoi=?
+                        WHERE MaYeuCau=? AND TrangThai=N'Chờ duyệt';
+                        IF @@ROWCOUNT<>1 THROW 51032,'Swap request has already changed.',1;
+                        INSERT INTO NhatKyDoiCa(MaYeuCau,ThaoTac,TrangThaiCu,TrangThaiMoi,NguoiThucHien,LyDo)
+                        VALUES(?,N'approve',N'Chờ duyệt',N'Đã đổi',?,?); COMMIT;""",
                         (
                             row[0],
                             row[10],
@@ -266,6 +282,8 @@ def workforce_shifts():
                             row[3],
                             row[1],
                             row[9],
+                            row[0],
+                            row[1],
                             actor,
                             reason or "Quản trị viên duyệt đổi ca",
                             swap_id,
@@ -315,48 +333,50 @@ def workforce_shifts():
                         int(request.form["MaCa"]),
                         date.fromisoformat(request.form["Ngay"]),
                     )
-                    shift = db.query(
-                        "SELECT GioBatDau,GioKetThuc FROM CaLamViec WHERE MaCa=? AND TrangThai=1",
-                        (shift_id,),
-                    )[1]
-                    if not shift:
-                        raise ValueError("Ca không tồn tại hoặc đã ngừng hoạt động.")
-                    start = _parse_optional_shift_time(request.form.get("GioBatDau")) or shift[0][0]
-                    end = _parse_optional_shift_time(request.form.get("GioKetThuc")) or shift[0][1]
-                    overnight = end < start
-                    if action == "assign":
-                        employee_ids = [int(request.form["MaNV"])]
-                    else:
-                        department_id = int(request.form["MaPB"])
-                        employee_ids = [
-                            row[0]
-                            for row in db.query(
-                                "SELECT MaNV FROM NhanVien WHERE MaPB=? AND TrangThai=N'Đang làm'",
-                                (department_id,),
-                            )[1]
-                        ]
-                        if not employee_ids:
-                            raise ValueError("Phòng ban chưa có nhân viên đang làm.")
-                    for employee_id in employee_ids:
-                        if not db.scalar(
-                            "SELECT COUNT(*) FROM NhanVien WHERE MaNV=? AND TrangThai=N'Đang làm'",
-                            (employee_id,),
-                        ):
-                            raise ValueError("Nhân viên không tồn tại hoặc đã nghỉ việc.")
-                        _validate_employee_shift_assignment(
-                            employee_id, work_date, start, end, overnight
-                        )
-                    db.execute_batches(
-                        [
-                            (
-                                "INSERT INTO PhanCaNhanVien(MaNV,MaCa,Ngay,NguoiPhan,GioBatDauOverride,GioKetThucOverride) VALUES(?,?,?,?,?,?)",
-                                [
-                                    (employee_id, shift_id, work_date, actor, start, end)
-                                    for employee_id in employee_ids
-                                ],
+                    with db.transaction() as tx:
+                        tx.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                        shift = tx.query(
+                            "SELECT GioBatDau,GioKetThuc FROM CaLamViec WHERE MaCa=? AND TrangThai=1",
+                            (shift_id,),
+                        )[1]
+                        if not shift:
+                            raise ValueError("Ca không tồn tại hoặc đã ngừng hoạt động.")
+                        start = _parse_optional_shift_time(request.form.get("GioBatDau")) or shift[0][0]
+                        end = _parse_optional_shift_time(request.form.get("GioKetThuc")) or shift[0][1]
+                        overnight = end < start
+                        if action == "assign":
+                            employee_ids = [int(request.form["MaNV"])]
+                        else:
+                            department_id = int(request.form["MaPB"])
+                            employee_ids = [
+                                row[0]
+                                for row in tx.query(
+                                    "SELECT MaNV FROM NhanVien WHERE MaPB=? AND TrangThai=N'Đang làm'",
+                                    (department_id,),
+                                )[1]
+                            ]
+                            if not employee_ids:
+                                raise ValueError("Phòng ban chưa có nhân viên đang làm.")
+                        for employee_id in employee_ids:
+                            if not tx.scalar(
+                                "SELECT COUNT(*) FROM NhanVien WHERE MaNV=? AND TrangThai=N'Đang làm'",
+                                (employee_id,),
+                            ):
+                                raise ValueError("Nhân viên không tồn tại hoặc đã nghỉ việc.")
+                            _validate_employee_shift_assignment(
+                                employee_id, work_date, start, end, overnight, database=tx
                             )
-                        ]
-                    )
+                        tx.execute_batches(
+                            [
+                                (
+                                    "INSERT INTO PhanCaNhanVien(MaNV,MaCa,Ngay,NguoiPhan,GioBatDauOverride,GioKetThucOverride) VALUES(?,?,?,?,?,?)",
+                                    [
+                                        (employee_id, shift_id, work_date, actor, start, end)
+                                        for employee_id in employee_ids
+                                    ],
+                                )
+                            ]
+                        )
                     flash(f"Đã phân ca cho {len(employee_ids)} nhân viên.", "success")
                 else:
                     holiday = date.fromisoformat(request.form.get("Ngay", ""))
@@ -371,7 +391,8 @@ def workforce_shifts():
             else:
                 raise ValueError("Thao tác lịch ca không hợp lệ hoặc không đủ quyền.")
         except Exception as error:
-            flash(_safe_error(error), "error")
+            message = "Không thể đổi ca đã có lượt chấm công." if "51033" in str(error) else _safe_error(error)
+            flash(message, "error")
         return redirect(url_for("attendance.workforce_shifts"))
 
     own_id = int(session.get("user", {}).get("manv") or 0)
@@ -465,31 +486,36 @@ def chamcong():
                 )[1]
                 if not existing:
                     raise ValueError("Không tìm thấy bản ghi chấm công.")
-                if not db.execute(
-                    "UPDATE ChamCong SET TrangThai=? WHERE MaCC=?",
-                    (status, request.form.get("id")),
-                ):
-                    raise ValueError("Không tìm thấy bản ghi chấm công.")
-                manv_, work_date, old_status = existing[0]
-                _audit_attendance(
-                    manv_,
-                    "admin",
-                    "edit_status",
-                    "updated",
-                    int(request.form.get("id")),
-                    actor=session["user"]["user"],
-                    detail=f"{old_status} -> {status}",
-                )
-                _record_attendance_event(
-                    manv_,
-                    int(request.form.get("id")),
-                    "correction",
-                    "admin",
-                    "updated",
-                    session["user"]["user"],
-                    f"Trạng thái: {old_status} -> {status}",
-                    work_date=work_date,
-                )
+                manv_, work_date, _ = existing[0]
+                with db.transaction() as tx:
+                    _lock_attendance_day(tx, manv_, work_date)
+                    old_status = tx.scalar("SELECT TrangThai FROM ChamCong WHERE MaCC=?", (request.form.get("id"),))
+                    if not tx.execute(
+                        "UPDATE ChamCong SET TrangThai=? WHERE MaCC=?",
+                        (status, request.form.get("id")),
+                    ):
+                        raise ValueError("Không tìm thấy bản ghi chấm công.")
+                    _audit_attendance(
+                        manv_,
+                        "admin",
+                        "edit_status",
+                        "updated",
+                        int(request.form.get("id")),
+                        actor=session["user"]["user"],
+                        detail=f"{old_status} -> {status}",
+                        database=tx,
+                    )
+                    _record_attendance_event(
+                        manv_,
+                        int(request.form.get("id")),
+                        "correction",
+                        "admin",
+                        "updated",
+                        session["user"]["user"],
+                        f"Trạng thái: {old_status} -> {status}",
+                        work_date=work_date,
+                        database=tx,
+                    )
                 flash("Đã cập nhật trạng thái chấm công.", "success")
                 manv_, work_date = existing[0][:2]
                 if db.scalar(
@@ -512,29 +538,35 @@ def chamcong():
                 )[1]
                 if not existing:
                     raise ValueError("Không tìm thấy bản ghi chấm công.")
-                db.execute(
-                    "UPDATE ChamCongSuKien SET MaCC=NULL WHERE MaCC=?; DELETE FROM ChamCong WHERE MaCC=?",
-                    (request.form["id"], request.form["id"]),
-                )
-                _audit_attendance(
-                    existing[0][0],
-                    "admin",
-                    "delete",
-                    "deleted",
-                    int(request.form["id"]),
-                    actor=session["user"]["user"],
-                    detail="Quản trị viên xóa bản ghi",
-                )
-                _record_attendance_event(
-                    existing[0][0],
-                    None,
-                    "delete",
-                    "admin",
-                    "deleted",
-                    session["user"]["user"],
-                    f"Xóa dòng tổng hợp ngày {existing[0][1]}",
-                    work_date=existing[0][1],
-                )
+                with db.transaction() as tx:
+                    _lock_attendance_day(tx, *existing[0][:2])
+                    if tx.scalar("SELECT MaCC FROM ChamCong WHERE MaCC=?", (request.form["id"],)) is None:
+                        raise ValueError("Bản ghi chấm công đã thay đổi.")
+                    tx.execute(
+                        "UPDATE ChamCongSuKien SET MaCC=NULL WHERE MaCC=?; DELETE FROM ChamCong WHERE MaCC=?",
+                        (request.form["id"], request.form["id"]),
+                    )
+                    _audit_attendance(
+                        existing[0][0],
+                        "admin",
+                        "delete",
+                        "deleted",
+                        int(request.form["id"]),
+                        actor=session["user"]["user"],
+                        database=tx,
+                        detail="Quản trị viên xóa bản ghi",
+                    )
+                    _record_attendance_event(
+                        existing[0][0],
+                        None,
+                        "delete",
+                        "admin",
+                        "deleted",
+                        session["user"]["user"],
+                        f"Xóa dòng tổng hợp ngày {existing[0][1]}",
+                        work_date=existing[0][1],
+                        database=tx,
+                    )
                 flash("Đã xóa bản ghi chấm công.", "success")
                 manv_, work_date = existing[0][:2]
                 if db.scalar(
@@ -568,129 +600,14 @@ def chamcong():
                 employee_id, complaint_day, _ = record[0]
                 clock_in = request.form.get("GioVao", "").strip() or None
                 clock_out = request.form.get("GioRa", "").strip() or None
-                old_times = db.query(
-                    "SELECT GioVao,GioRa FROM ChamCong WHERE MaNV=? AND Ngay=?",
-                    (employee_id, complaint_day),
-                )[1]
-                if old_times:
-                    clock_in = clock_in or (
-                        old_times[0][0].strftime("%H:%M") if old_times[0][0] else None
-                    )
-                    clock_out = clock_out or (
-                        old_times[0][1].strftime("%H:%M") if old_times[0][1] else None
-                    )
-                for clock_value in (clock_in, clock_out):
-                    if clock_value and not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", clock_value):
-                        raise ValueError("Giờ vào/ra phải theo định dạng HH:MM.")
-                late_minutes = early_minutes = 0
-                if clock_in:
-                    punch_in = datetime.combine(
-                        complaint_day, datetime.strptime(clock_in, "%H:%M").time()
-                    )
-                    late_minutes, _ = _attendance_deviation_minutes(
-                        employee_id, complaint_day, punch_in, "in"
-                    )
-                if clock_out:
-                    punch_out_day = (
-                        complaint_day + timedelta(days=1)
-                        if clock_in and clock_out < clock_in
-                        else complaint_day
-                    )
-                    punch_out = datetime.combine(
-                        punch_out_day, datetime.strptime(clock_out, "%H:%M").time()
-                    )
-                    _, early_minutes = _attendance_deviation_minutes(
-                        employee_id, complaint_day, punch_out, "out"
-                    )
-                db.execute(
-                    "SET XACT_ABORT ON; BEGIN TRAN; IF EXISTS(SELECT 1 FROM ChamCong WHERE MaNV=? AND Ngay=?) UPDATE ChamCong SET GioVao=?,GioRa=?,TrangThai=?,SoPhutMuon=?,SoPhutVeSom=? WHERE MaNV=? AND Ngay=? ELSE INSERT INTO ChamCong(MaNV,Ngay,GioVao,GioRa,TrangThai,SoPhutMuon,SoPhutVeSom) VALUES(?,?,?,?,?,?,?); UPDATE KhieuNaiChamCong SET TrangThai=N'Đã xử lý',PhanHoi=?,NguoiXuLy=?,XuLyLuc=SYSUTCDATETIME() WHERE MaKN=?; COMMIT;",
-                    (
-                        employee_id,
-                        complaint_day,
-                        clock_in,
-                        clock_out,
-                        status,
-                        late_minutes,
-                        early_minutes,
-                        employee_id,
-                        complaint_day,
-                        employee_id,
-                        complaint_day,
-                        clock_in,
-                        clock_out,
-                        status,
-                        late_minutes,
-                        early_minutes,
-                        resolution,
-                        session["user"]["user"],
-                        complaint_id,
-                    ),
-                )
-                _audit_attendance(
-                    employee_id,
-                    "admin",
-                    "resolve_complaint",
-                    "updated",
-                    actor=session["user"]["user"],
-                    detail=f"KN {complaint_id}: {resolution}",
-                )
-                _record_attendance_event(
-                    employee_id,
-                    None,
-                    "delete",
-                    "admin",
-                    "replaced",
-                    session["user"]["user"],
-                    f"Đặt lại luồng sự kiện theo khiếu nại {complaint_id}",
-                    work_date=complaint_day,
-                )
-                if clock_in:
-                    event_time = datetime.combine(
-                        complaint_day, datetime.strptime(clock_in, "%H:%M").time()
-                    )
-                    _record_attendance_event(
-                        employee_id,
-                        None,
-                        "in",
-                        "admin",
-                        "corrected",
-                        session["user"]["user"],
-                        f"Giờ vào đã xác minh theo khiếu nại {complaint_id}",
-                        happened_at=event_time,
-                        work_date=complaint_day,
-                    )
-                if clock_out:
-                    event_day = (
-                        complaint_day + timedelta(days=1)
-                        if clock_in and clock_out < clock_in
-                        else complaint_day
-                    )
-                    event_time = datetime.combine(
-                        event_day, datetime.strptime(clock_out, "%H:%M").time()
-                    )
-                    _record_attendance_event(
-                        employee_id,
-                        None,
-                        "out",
-                        "admin",
-                        "corrected",
-                        session["user"]["user"],
-                        f"Giờ ra đã xác minh theo khiếu nại {complaint_id}",
-                        happened_at=event_time,
-                        work_date=complaint_day,
-                    )
-                _record_attendance_event(
-                    employee_id,
-                    None,
-                    "correction",
-                    "admin",
-                    "updated",
-                    session["user"]["user"],
-                    f"KN {complaint_id}: {resolution}",
-                    work_date=complaint_day,
-                )
-                _sync_attendance_work_minutes(employee_id, complaint_day)
-                flash("Đã cập nhật giờ công và xử lý khiếu nại.", "success")
+                assignment = request.form.get("MaPhanCa", type=int)
+                if request.form.get("MaPhanCa") and assignment is None:
+                    raise ValueError("Mã ca không hợp lệ.")
+                clock_in = _parse_optional_shift_time(clock_in)
+                clock_out = _parse_optional_shift_time(clock_out)
+                resolve_attendance_complaint(complaint_id, employee_id, complaint_day, assignment,
+                                             clock_in, clock_out, status, resolution, session["user"]["user"])
+                flash("Đã xử lý khiếu nại chấm công.", "success")
                 if db.scalar(
                     "SELECT COUNT(*) FROM Luong WHERE MaNV=? AND Thang=? AND Nam=?",
                     (employee_id, complaint_day.month, complaint_day.year),
@@ -739,7 +656,7 @@ def chamcong():
             occurred_at = now_vietnam()
             actor = session["user"]["user"]
             detail = request.form.get("LyDo", "")
-            work_date = _attendance_work_date(int(manv), occurred_at)
+            work_date = _attendance_work_date(int(manv), occurred_at, action)
             _record_attendance_cycle(
                 int(manv),
                 work_date,
@@ -750,7 +667,6 @@ def chamcong():
                 detail=detail,
                 occurred_at=occurred_at,
             )
-            _sync_attendance_work_minutes(int(manv), work_date)
             flash("Đã ghi nhận chấm công.", "success")
             if db.scalar(
                 "SELECT COUNT(*) FROM Luong WHERE MaNV=? AND Thang=? AND Nam=?",
@@ -764,17 +680,22 @@ def chamcong():
             flash(_safe_error(e), "error")
         return redirect(url_for("attendance.chamcong"))
     flt = "" if attendance_manager() else " AND MaNV=%d" % int(session["user"].get("manv") or -1)
+    focused_employee = request.args.get('employee', type=int) if attendance_manager() else None
+    focused_name = None
     try:
         people = db.query(
             "SELECT MaNV,HoTen,ISNULL(MaNVHT,CAST(MaNV AS NVARCHAR(10))) FROM NhanVien WHERE TrangThai=N'Đang làm'"
             + flt
             + " ORDER BY HoTen"
         )[1]
+        if focused_employee:
+            focused_name = db.scalar('SELECT HoTen FROM NhanVien WHERE MaNV=?', (focused_employee,))
         cols, rows = db.query(
             "SELECT c.MaCC AS [Mã CC],n.HoTen AS [Nhân viên],c.Ngay AS [Ngày],c.GioVao AS [Giờ vào],c.GioRa AS [Giờ ra],c.TrangThai AS [Trạng thái],c.SoPhutMuon AS [Phút muộn],c.SoPhutLamViec AS [Phút làm việc],c.SoPhutVeSom AS [Phút về sớm] FROM ChamCong c JOIN NhanVien n ON n.MaNV=c.MaNV WHERE c.Ngay=?"
             + flt.replace("MaNV", "c.MaNV")
+            + (" AND c.MaNV=?" if focused_employee else "")
             + " ORDER BY c.MaCC DESC",
-            (selected_day,),
+            (selected_day, focused_employee) if focused_employee else (selected_day,),
         )
         current_employee = None
         if not attendance_manager() and session["user"].get("manv"):
@@ -794,8 +715,8 @@ def chamcong():
             )[1]
             own_hours = _observed_overtime_hours(
                 own_id,
-                datetime.combine(own_work_date, time.min),
-                datetime.combine(own_work_date + timedelta(days=1), time.min),
+                datetime.combine(own_work_date, datetime_time.min),
+                datetime.combine(own_work_date + timedelta(days=1), datetime_time.min),
             )
             own_attendance = {
                 "work_date": own_work_date,
@@ -805,7 +726,7 @@ def chamcong():
         summary_sql = """
             WITH Work AS (
                 SELECT MaNV,
-                    SUM(CASE WHEN TrangThai IN (N'Đi làm',N'Đi muộn') THEN 1 ELSE 0 END) AS WorkDays,
+                    SUM(CASE WHEN TrangThai IN (N'Đi làm',N'Đi muộn') AND (GioVao IS NOT NULL OR GioRa IS NOT NULL) THEN 1 ELSE 0 END) AS WorkDays,
                     SUM(CASE WHEN TrangThai=N'Đi muộn' THEN 1 ELSE 0 END) AS LateCount,
                     SUM(CASE WHEN SoPhutVeSom>0 THEN 1 ELSE 0 END) AS EarlyCount,
                     SUM(SoPhutMuon) AS LateMinutes,SUM(SoPhutVeSom) AS EarlyMinutes,
@@ -818,27 +739,28 @@ def chamcong():
             SELECT n.MaNV,ISNULL(n.MaNVHT,CAST(n.MaNV AS NVARCHAR(10))),n.HoTen,
                 ISNULL(w.WorkDays,0),
                 ISNULL(w.LateCount,0),ISNULL(w.EarlyCount,0),ISNULL(w.LateMinutes,0),ISNULL(w.EarlyMinutes,0),
-                ISNULL(o.OvertimeHours,0),ISNULL(w.MissingPunches,0),n.NgayVaoLam
+                ISNULL(o.OvertimeHours,0),ISNULL(w.MissingPunches,0)
             FROM NhanVien n LEFT JOIN Work w ON w.MaNV=n.MaNV
             LEFT JOIN Overtime o ON o.MaNV=n.MaNV
-            WHERE n.TrangThai=N'Đang làm' """
+            WHERE EXISTS(SELECT 1 FROM DotLamViec p WHERE p.MaNV=n.MaNV
+                         AND p.TuNgay<? AND (p.DenNgay IS NULL OR p.DenNgay>?)) """
         summary_params = (
             period_start, period_end,
-            datetime.combine(period_start, time.min), datetime.combine(period_end, time.min),
+            datetime.combine(period_start, datetime_time.min), datetime.combine(period_end, datetime_time.min),
+            period_end, period_start,
         )
         if not attendance_manager():
             summary_sql += " AND n.MaNV=?"
             summary_params += (int(session["user"].get("manv") or -1),)
         summary_sql += " ORDER BY n.HoTen"
         summary_rows = db.query(summary_sql, summary_params)[1]
-        leave_sql = "SELECT MaNV,TuNgay,DenNgay,SoNgay,LoaiNghi FROM NghiPhep WHERE TrangThai=N'Đã duyệt' AND DenNgay>=? AND TuNgay<?"
+        leave_sql = f"SELECT MaNV,TuNgay,DenNgay,SoNgay,LoaiNghi FROM ({EFFECTIVE_LEAVE_SQL}) effective WHERE DenNgay>=? AND TuNgay<?"
         leave_params = (period_start, period_end)
         if not attendance_manager():
             leave_sql += " AND MaNV=?"
             leave_params += (int(session["user"].get("manv") or -1),)
         leave_rows = db.query(leave_sql, leave_params)[1]
         leave_totals = {}
-        leave_dates = {}
         for leave_employee, leave_start, leave_end, leave_days, leave_type in leave_rows:
             whole_days = _leave_days(leave_employee, leave_start, leave_end)
             overlap_start, overlap_end = max(leave_start, period_start), min(leave_end, period_end - timedelta(days=1))
@@ -846,69 +768,28 @@ def chamcong():
             prorated = float(leave_days or 0) * overlap_days / whole_days if whole_days else 0
             totals = leave_totals.setdefault(int(leave_employee), [0.0, 0.0])
             totals[1 if leave_type == "Không lương" else 0] += prorated
-            clipped_start, clipped_end = max(leave_start, period_start), min(leave_end, period_end - timedelta(days=1))
-            leave_dates.setdefault(int(leave_employee), set()).update(
-                clipped_start + timedelta(days=offset)
-                for offset in range((clipped_end - clipped_start).days + 1)
-            )
-        employee_filter = " AND MaNV=?" if not attendance_manager() else ""
+        employee_filter = " AND d.MaNV=?" if not attendance_manager() else ""
         employee_params = (int(session["user"].get("manv") or -1),) if employee_filter else ()
-        weekly_rows = db.query(
-            "SELECT MaNV,Thu FROM LichLamViecNhanVien WHERE 1=1" + employee_filter,
-            employee_params,
-        )[1]
-        scheduled_rows = db.query(
-            "SELECT MaNV,Ngay FROM PhanCaNhanVien WHERE Ngay>=? AND Ngay<?" + employee_filter,
-            (period_start, period_end) + employee_params,
-        )[1]
-        holiday_dates = {
-            row[0]
-            for row in db.query(
-                "SELECT Ngay FROM LichNgayLe WHERE Ngay>=? AND Ngay<?",
-                (period_start, period_end),
-            )[1]
-        }
-        punch_dates = {}
-        for employee_id, punch_day in db.query(
-            "SELECT MaNV,Ngay FROM ChamCong WHERE Ngay>=? AND Ngay<?" + employee_filter,
-            (period_start, period_end) + employee_params,
-        )[1]:
-            punch_dates.setdefault(int(employee_id), set()).add(punch_day)
-        weekdays_by_employee = {}
-        for employee_id, weekday in weekly_rows:
-            weekdays_by_employee.setdefault(int(employee_id), set()).add(int(weekday))
-        shifts_by_employee = {}
-        for employee_id, shift_day in scheduled_rows:
-            shifts_by_employee.setdefault(int(employee_id), set()).add(shift_day)
+        calendar, days_off = expected_days_cte()
+        missing_by_employee = dict(db.query(f"""{calendar}
+            SELECT d.MaNV,COUNT(*) FROM ExpectedDays d
+            WHERE NOT EXISTS(SELECT 1 FROM ChamCong cc WHERE cc.MaNV=d.MaNV AND cc.Ngay=d.WorkDate)
+              AND NOT EXISTS(SELECT 1 FROM ({EFFECTIVE_LEAVE_SQL}) p WHERE p.MaNV=d.MaNV
+                             AND p.TuNgay<=d.WorkDate AND p.DenNgay>=d.WorkDate)
+              {employee_filter}
+            GROUP BY d.MaNV OPTION(MAXRECURSION 31)""", (
+                period_start, period_end, period_start, period_end, today - timedelta(days=1),
+                *days_off, *employee_params,
+            ),
+        )[1])
         month_summary = []
-        last_day = min(period_end - timedelta(days=1), today - timedelta(days=1))
         for row in summary_rows:
             employee_id = int(row[0])
-            expected_weekdays = weekdays_by_employee.get(
-                employee_id, set(range(7)) - set(config.NGAY_NGHI_TUAN)
-            )
-            scheduled_days = shifts_by_employee.get(employee_id, set())
-            first_expected = max(period_start, row[10] or period_start)
-            missing_days = 0
-            current_day = first_expected
-            while current_day <= last_day:
-                expected = (
-                    current_day in scheduled_days
-                    if scheduled_days
-                    else current_day.weekday() in expected_weekdays
-                )
-                if (
-                    expected
-                    and current_day not in holiday_dates
-                    and current_day not in leave_dates.get(employee_id, set())
-                    and current_day not in punch_dates.get(employee_id, set())
-                ):
-                    missing_days += 1
-                current_day += timedelta(days=1)
             leaves = leave_totals.get(employee_id, [0, 0])
             month_summary.append(
                 (row[1], row[2], row[3], round(leaves[0], 2), round(leaves[1], 2),
-                 row[4], row[5], row[6], row[7], row[8], int(row[9]) + missing_days)
+                 row[4], row[5], row[6], row[7], row[8],
+                 int(row[9]) + missing_by_employee.get(employee_id, 0))
             )
     except Exception as e:
         people = []
@@ -917,29 +798,36 @@ def chamcong():
         own_attendance = None
         month_summary = []
         flash(_safe_error(e, "Không tải được dữ liệu chấm công."), "error")
+    camera_mode = config.FACE_ATTENDANCE_MODE == "camera"
     has_photo = False
     has_face = False
     has_current_face = False
     if not attendance_manager():
         manv = session["user"].get("manv")
         if manv:
-            has_photo = bool(
-                db.scalar(
-                    "SELECT CASE WHEN AnhHoSo IS NULL THEN 0 ELSE 1 END FROM NhanVien WHERE MaNV=?",
-                    (manv,),
-                )
-                or 0
-            )
             has_face = bool(
                 db.scalar("SELECT COUNT(*) FROM NhanVienKhuonMat WHERE MaNV=?", (manv,)) or 0
             )
-            has_current_face = bool(
-                db.scalar(
+            if not camera_mode:
+                has_photo = bool(db.scalar(
+                    "SELECT CASE WHEN AnhHoSo IS NULL THEN 0 ELSE 1 END FROM NhanVien WHERE MaNV=?",
+                    (manv,),
+                ))
+                has_current_face = bool(db.scalar(
                     "SELECT COUNT(*) FROM NhanVienKhuonMat WHERE MaNV=? AND ConsentVersion=?",
                     (manv, config.FACE_CONSENT_VERSION),
-                )
-                or 0
-            )
+                ))
+    complaints = []
+    complaint_shifts = {}
+    if attendance_manager():
+        complaints = db.query("""SELECT k.MaKN,k.MaNV,n.HoTen,k.Ngay,k.NoiDung,k.TaoLuc
+            FROM KhieuNaiChamCong k JOIN NhanVien n ON n.MaNV=k.MaNV
+            WHERE k.TrangThai=N'Chờ xử lý' ORDER BY k.TaoLuc""")[1]
+        for key, assignment, name, start, end in db.query("""SELECT k.MaKN,p.MaPhanCa,c.TenCa,
+            COALESCE(p.GioBatDauOverride,c.GioBatDau),COALESCE(p.GioKetThucOverride,c.GioKetThuc)
+            FROM KhieuNaiChamCong k JOIN PhanCaNhanVien p ON p.MaNV=k.MaNV AND p.Ngay=k.Ngay
+            JOIN CaLamViec c ON c.MaCa=p.MaCa WHERE k.TrangThai=N'Chờ xử lý' ORDER BY 4,2""")[1]:
+            complaint_shifts.setdefault(key, []).append((assignment, name, start, end))
     return render_template(
         "attendance/attendance.html",
         people=people,
@@ -953,8 +841,12 @@ def chamcong():
         rows=rows,
         today=today,
         selected_day=selected_day,
+        focused_employee=focused_employee,
+        focused_name=focused_name,
         admin=attendance_manager(),
         face_csrf=face_csrf,
+        camera_mode=camera_mode,
+        face_encryption_ready=bool(config.FACE_ENCRYPTION_KEY),
         has_photo=has_photo,
         has_face=has_face,
         has_current_face=has_current_face,
@@ -966,21 +858,17 @@ def chamcong():
         else [],
         attendance_events=(
             db.query(
-                "SELECT TOP 300 n.HoTen,e.NgayCong,e.ThoiDiem,e.LoaiSuKien,e.Nguon,e.KetQua,e.Similarity,e.NguoiThucHien,e.ChiTiet FROM ChamCongSuKien e JOIN NhanVien n ON n.MaNV=e.MaNV ORDER BY e.ThoiDiem DESC",
+                "SELECT TOP 300 n.HoTen,e.NgayCong,e.ThoiDiem,e.LoaiSuKien,e.Nguon,CASE WHEN e.MaKNThayThe IS NOT NULL THEN CONCAT(N'KN ',e.MaKNThayThe,N' (thay thế)') ELSE e.KetQua END,e.Similarity,e.NguoiThucHien,e.ChiTiet FROM ChamCongSuKien e JOIN NhanVien n ON n.MaNV=e.MaNV ORDER BY e.ThoiDiem DESC",
                 (),
             )[1]
             if attendance_manager()
             else db.query(
-                "SELECT TOP 100 n.HoTen,e.NgayCong,e.ThoiDiem,e.LoaiSuKien,e.Nguon,e.KetQua,e.Similarity,e.NguoiThucHien,e.ChiTiet FROM ChamCongSuKien e JOIN NhanVien n ON n.MaNV=e.MaNV WHERE e.MaNV=? ORDER BY e.ThoiDiem DESC",
+                "SELECT TOP 100 n.HoTen,e.NgayCong,e.ThoiDiem,e.LoaiSuKien,e.Nguon,CASE WHEN e.MaKNThayThe IS NOT NULL THEN CONCAT(N'KN ',e.MaKNThayThe,N' (thay thế)') ELSE e.KetQua END,e.Similarity,e.NguoiThucHien,e.ChiTiet FROM ChamCongSuKien e JOIN NhanVien n ON n.MaNV=e.MaNV WHERE e.MaNV=? ORDER BY e.ThoiDiem DESC",
                 (session["user"].get("manv") or -1,),
             )[1]
         ),
-        complaints=db.query(
-            "SELECT k.MaKN,k.MaNV,n.HoTen,k.Ngay,k.NoiDung,k.TaoLuc FROM KhieuNaiChamCong k JOIN NhanVien n ON n.MaNV=k.MaNV WHERE k.TrangThai=N'Chờ xử lý' ORDER BY k.TaoLuc",
-            (),
-        )[1]
-        if attendance_manager()
-        else [],
+        complaints=complaints,
+        complaint_shifts=complaint_shifts,
         face_retention_days=config.FACE_RETENTION_DAYS,
         face_consent_version=config.FACE_CONSENT_VERSION,
         my_complaints=db.query(
@@ -997,6 +885,8 @@ def chamcong():
 def face_enroll():
     if admin():
         return jsonify(error="Đăng ký khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
+    if config.FACE_ATTENDANCE_MODE == "camera":
+        return jsonify(error="Chế độ chấm công qua camera không dùng mẫu nhận diện."), 409
     data, error = face_payload()
     if error:
         return error
@@ -1090,7 +980,7 @@ def overtime_requests():
                         "Thời gian trùng với một yêu cầu tăng ca đang chờ hoặc đã duyệt."
                     )
                 overtime_id = db.query(
-                    "INSERT INTO TangCaYeuCau(MaNV,BatDau,KetThuc,SoGio,LyDo) OUTPUT INSERTED.MaYeuCau VALUES(?,?,?,?,?)",
+                    "SET NOCOUNT ON; DECLARE @Created TABLE(MaYeuCau BIGINT); INSERT INTO TangCaYeuCau(MaNV,BatDau,KetThuc,SoGio,LyDo) OUTPUT INSERTED.MaYeuCau INTO @Created VALUES(?,?,?,?,?); SELECT MaYeuCau FROM @Created;",
                     (employee_id, start, end, round(hours, 2), reason),
                 )[1][0][0]
                 db.execute(
@@ -1159,8 +1049,8 @@ def overtime_requests():
                     or f"Đối soát sự kiện: {observed_hours:g} giờ; xác nhận: {actual_hours:g} giờ."
                 )
                 db.execute(
-                    "SET XACT_ABORT ON; BEGIN TRAN; UPDATE TangCaYeuCau SET TrangThai=N'Đã xác nhận',SoGioThucTe=?,XacNhanBoi=?,XacNhanLuc=SYSUTCDATETIME(),PhanHoi=? WHERE MaYeuCau=? AND TrangThai=N'Đã duyệt'; IF @@ROWCOUNT<>1 THROW 50012,'Yêu cầu tăng ca đã thay đổi.',1; INSERT INTO NhatKyTangCa(MaYeuCau,ThaoTac,TrangThaiCu,TrangThaiMoi,NguoiThucHien,LyDo) VALUES(?,N'confirm',N'Đã duyệt',N'Đã xác nhận',?,?); UPDATE LuongKy SET TinhLuc=NULL,TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=YEAR(?) AND Thang=MONTH(?) AND TrangThai=N'Nháp'; COMMIT;",
-                    (actual_hours, actor, detail, overtime_id, overtime_id, actor, detail, actor, interval_start, interval_start),
+                    "SET XACT_ABORT ON; BEGIN TRAN; UPDATE TangCaYeuCau SET TrangThai=N'Đã xác nhận',SoGioThucTe=?,XacNhanBoi=?,XacNhanLuc=SYSUTCDATETIME(),PhanHoi=? WHERE MaYeuCau=? AND TrangThai=N'Đã duyệt'; IF @@ROWCOUNT<>1 THROW 50012,'Yêu cầu tăng ca đã thay đổi.',1; INSERT INTO NhatKyTangCa(MaYeuCau,ThaoTac,TrangThaiCu,TrangThaiMoi,NguoiThucHien,LyDo) VALUES(?,N'confirm',N'Đã duyệt',N'Đã xác nhận',?,?); COMMIT;",
+                    (actual_hours, actor, detail, overtime_id, overtime_id, actor, detail),
                 )
                 flash("Đã xác nhận giờ tăng ca sau khi đối soát sự kiện chấm công.", "success")
                 if db.scalar(
@@ -1201,18 +1091,24 @@ def overtime_requests():
 @bp.route("/api/chamcong/face/scan", methods=["POST"])
 @login_required
 def face_scan():
-    if admin():
+    if admin() or not has_permission("self.attendance"):
         return jsonify(error="Chấm công bằng khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
-    data, error = face_payload()
+    camera_mode = config.FACE_ATTENDANCE_MODE == "camera"
+    source = "camera" if camera_mode else "face"
+    data, error = face_payload(require_embedding=not camera_mode)
     if error:
         return error
     action = data.get("action")
     if action not in ("in", "out"):
         return jsonify(error="Vui lòng chọn chấm vào hoặc chấm ra."), 400
+    own_id = int(session["user"].get("manv") or 0)
+    if not own_id:
+        return jsonify(error="Tài khoản chưa gắn với hồ sơ nhân viên."), 409
+    actor = session["user"]["user"]
     challenge = session.pop("face_live_challenge", None)
     if (
         not challenge
-        or challenge["expires"] < time.time()
+        or challenge["expires"] < unix_time()
         or not hmac.compare_digest(str(data.get("nonce", "")), challenge["nonce"])
     ):
         return jsonify(
@@ -1236,11 +1132,11 @@ def face_scan():
         or live_score < config.FACE_LIVENESS_THRESHOLD
     ):
         _audit_attendance(
-            int(session["user"].get("manv") or 0),
-            "face",
+            own_id,
+            source,
             action,
             "rejected",
-            actor=session["user"]["user"],
+            actor=actor,
             detail=f"Liveness rejected; real={real_score}; live={live_score}",
         )
         return jsonify(
@@ -1248,75 +1144,38 @@ def face_scan():
             fallback=True,
         ), 409
     try:
-        own_id = int(session["user"].get("manv") or 0)
-        candidates = db.query(
-            "SELECT f.MaNV,f.Embedding,n.HoTen,ISNULL(n.MaNVHT,CAST(n.MaNV AS NVARCHAR(10))),f.ConsentVersion FROM NhanVienKhuonMat f JOIN NhanVien n ON n.MaNV=f.MaNV WHERE n.TrangThai=N'Đang làm' AND f.MaNV=?",
-            (own_id,),
-        )[1]
-        probe = data["embedding"]
-        probe_norm = math.sqrt(sum(v * v for v in probe))
-        best = None
-        best_score = -1
-        for manv, stored, name, code, consent_version in candidates:
-            if consent_version != config.FACE_CONSENT_VERSION:
-                _audit_attendance(
-                    own_id,
-                    "face",
-                    action,
-                    "rejected",
-                    actor=session["user"]["user"],
-                    detail="Phiên bản đồng ý đã thay đổi; cần đăng ký lại",
-                )
-                return jsonify(
-                    error="Thông báo về dữ liệu khuôn mặt đã thay đổi. Hãy đọc và đồng ý lại bằng cách đăng ký lại mẫu.",
-                    fallback=True,
-                ), 409
-            try:
-                known = json.loads(_face_cipher().decrypt(stored.encode("ascii")))
-            except (TypeError, ValueError, InvalidToken):
-                continue
-            if not isinstance(known, list) or len(known) != len(probe):
-                continue
-            known_norm = math.sqrt(sum(v * v for v in known))
-            if not probe_norm or not known_norm:
-                continue
-            score = sum(a * b for a, b in zip(probe, known)) / (probe_norm * known_norm)
-            if score > best_score:
-                best = (manv, name, code)
-                best_score = score
-        if best is None or best_score < FACE_MATCH_THRESHOLD:
-            _audit_attendance(
-                own_id,
-                "face",
-                action,
-                "rejected",
-                similarity=max(0, best_score),
-                actor=session["user"]["user"],
-                detail="Không đạt ngưỡng; ngưỡng cấu hình=" + str(FACE_MATCH_THRESHOLD),
-            )
-            return jsonify(
-                error="Không nhận diện được khuôn mặt đã đăng ký. Hãy chọn ảnh rõ hơn hoặc dùng chấm công dự phòng.",
-                fallback=True,
-            ), 404
-        manv, name, code = best
+        if camera_mode:
+            employee = db.query(
+                "SELECT HoTen,ISNULL(MaNVHT,CAST(MaNV AS NVARCHAR(10))) FROM NhanVien WHERE MaNV=? AND TrangThai=N'Đang làm'",
+                (own_id,),
+            )[1]
+            if not employee:
+                return jsonify(error="Nhân viên không tồn tại hoặc đã nghỉ việc."), 409
+            name, code = employee[0]
+            similarity = None
+        else:
+            matches, error = _match_registered_face(own_id, data["embedding"], action, actor)
+            if error:
+                return error
+            name, code, similarity = matches
         now = now_vietnam()
-        work_date = _attendance_work_date(manv, now)
+        work_date = _attendance_work_date(own_id, now, action)
         _record_attendance_cycle(
-            manv,
+            own_id,
             work_date,
             action,
-            "face",
-            "matched",
-            session["user"]["user"],
-            detail=f"Live camera challenge; real={real_score:.3f}; live={live_score:.3f}",
-            similarity=best_score,
+            source,
+            "success" if camera_mode else "matched",
+            actor,
+            detail=f"Thử thách camera; real={real_score:.3f}; live={live_score:.3f}",
+            similarity=similarity,
             occurred_at=now,
         )
         return jsonify(
             message="Đã ghi nhận chấm công.",
             employee=name,
             code=code,
-            similarity=round(best_score, 3),
+            similarity=round(similarity, 3) if similarity is not None else None,
             action=action,
         ), 200
     except ValueError as error:
@@ -1326,4 +1185,39 @@ def face_scan():
         return jsonify(
             error="Không thể ghi nhận chấm công. Hãy dùng phương thức dự phòng hoặc liên hệ quản trị viên."
         ), 400
+
+
+def _match_registered_face(employee_id, probe, action, actor):
+    rows = db.query(
+        """SELECT f.Embedding,n.HoTen,ISNULL(n.MaNVHT,CAST(n.MaNV AS NVARCHAR(10))),f.ConsentVersion
+           FROM NhanVienKhuonMat f JOIN NhanVien n ON n.MaNV=f.MaNV
+           WHERE n.TrangThai=N'Đang làm' AND f.MaNV=?""",
+        (employee_id,),
+    )[1]
+    similarity = -1
+    if rows:
+        stored, name, code, consent_version = rows[0]
+        if consent_version != config.FACE_CONSENT_VERSION:
+            _audit_attendance(employee_id, "face", action, "rejected", actor=actor,
+                              detail="Phiên bản đồng ý đã thay đổi; cần đăng ký lại")
+            return None, (jsonify(
+                error="Thông báo về dữ liệu khuôn mặt đã thay đổi. Hãy đọc và đồng ý lại bằng cách đăng ký lại mẫu.",
+                fallback=True,
+            ), 409)
+        try:
+            known = json.loads(_face_cipher().decrypt(stored.encode("ascii")))
+        except (TypeError, ValueError, InvalidToken):
+            known = None
+        if isinstance(known, list) and len(known) == len(probe):
+            norm = math.sqrt(sum(v * v for v in probe) * sum(v * v for v in known))
+            if norm:
+                similarity = sum(a * b for a, b in zip(probe, known)) / norm
+        if similarity >= FACE_MATCH_THRESHOLD:
+            return (name, code, similarity), None
+    _audit_attendance(employee_id, "face", action, "rejected", similarity=max(0, similarity),
+                      actor=actor, detail="Không đạt ngưỡng; ngưỡng cấu hình=" + str(FACE_MATCH_THRESHOLD))
+    return None, (jsonify(
+        error="Không nhận diện được khuôn mặt đã đăng ký. Hãy dùng camera rõ hơn hoặc chấm công dự phòng.",
+        fallback=True,
+    ), 404)
 

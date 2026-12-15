@@ -9,6 +9,7 @@
     const failureMark = cameraStage.querySelector('.face-failure-mark');
     const cameraToggle = document.getElementById('face-camera-toggle');
     const csrf = panel.dataset.csrf;
+    const cameraMode = panel.dataset.cameraMode === 'true';
     let human;
     let cameraStream;
     let successTimer;
@@ -89,7 +90,7 @@
                     enabled: true
                 },
                 description: {
-                    enabled: true
+                    enabled: !cameraMode
                 },
                 iris: {
                     enabled: true
@@ -177,11 +178,13 @@
             let sideFrames = 0;
             let blinked = false;
             let centered = false;
+            let faceReady = false;
             let embedding = null;
 
             while (Date.now() < deadline) {
                 const result = await model.detect(video);
                 const faces = result.face || [];
+                faceReady = false;
                 if (faces.length === 1) {
                     const face = faces[0];
                     const real = Number(face.real);
@@ -207,7 +210,8 @@
                     }
                     const gestures = (result.gesture || []).map(item => item.gesture || '');
                     if (gestures.some(item => item.startsWith('blink '))) blinked = true;
-                    if (completed.length === challenge.sequence.length && centered && blinked && face.embedding) {
+                    faceReady = Number.isFinite(yaw) && centered && blinked && (cameraMode || Boolean(face.embedding));
+                    if (faceReady && !cameraMode) {
                         embedding = Array.from(face.embedding);
                     }
                 } else {
@@ -218,11 +222,11 @@
                     `Quay đầu sang ${challenge.sequence[completed.length] === 'left' ? 'trái' : 'phải'}` :
                     !centered ? 'Nhìn thẳng vào camera' : !blinked ? 'Chớp mắt' : 'Đang kiểm tra người thật';
                 status.textContent = `${text} · ${scores.length} mẫu liveness`;
-                if (embedding && scores.length >= 8) break;
+                if (faceReady && scores.length >= 8) break;
                 await new Promise(resolve => setTimeout(resolve, 120));
             }
 
-            if (!embedding || scores.length < 8) {
+            if (!faceReady || scores.length < 8) {
                 throw new Error('Chưa hoàn thành thử thách liveness trong thời gian cho phép. Dùng chấm công dự phòng.');
             }
             const realScore = scores.reduce((sum, item) => sum + item.real, 0) / scores.length;
@@ -234,7 +238,7 @@
             try {
                 match = await post('/api/chamcong/face/scan', {
                     action,
-                    embedding,
+                    ...(cameraMode ? {} : { embedding }),
                     nonce: challenge.nonce,
                     sequence: completed,
                     blinked,
@@ -296,7 +300,7 @@
     });
 
     document.getElementById('face-delete')?.addEventListener('click', event => {
-        if (!window.confirm('Xóa mẫu khuôn mặt đã đăng ký? Bạn cần đăng ký lại để chấm công bằng khuôn mặt.')) return;
+        if (!window.confirm('Xóa mẫu khuôn mặt đã đăng ký?')) return;
         run(event.currentTarget, () => post('/api/chamcong/face/delete', {}));
     });
 })();

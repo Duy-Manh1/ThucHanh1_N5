@@ -234,7 +234,7 @@
         </div>
         <div class="table-wrap"><table><thead><tr><th>Mã đơn</th>{% if admin %}<th>Nhân viên</th>{% endif %}<th>Từ ngày</th><th>Đến ngày</th><th>Số ngày</th><th>Loại nghỉ</th><th>Lý do</th><th>Trạng thái</th><th>Phản hồi</th><th>Thao tác</th></tr></thead><tbody>
             {% for row in rows %}
-                <tr><td>{{ row[0] }}</td>{% if admin %}<td>{{ row[1] }}</td>{% endif %}<td>{{ row[2] }}</td><td>{{ row[3] }}</td><td>{{ row[4] }}</td><td>{{ row[5] }}</td><td>{{ row[6] or '—' }}</td><td>{{ row[7] }}</td><td>{{ row[8] or '—' }}</td><td>
+                <tr id="leave-{{ row[0] }}"><td>{{ row[0] }}</td>{% if admin %}<td>{{ row[1] }}</td>{% endif %}<td>{{ row[2] }}</td><td>{{ row[3] }}</td><td>{{ row[4] }}</td><td>{{ row[5] }}</td><td>{{ row[6] or '—' }}</td><td>{{ row[7] }}</td><td>{{ row[8] or '—' }}</td><td>
                     {% if admin %}
                         {% if row[7].startswith("Chờ nhân sự") %}<div class="actions"><form method="post"><input type="hidden" name="id" value="{{ row[0] }}"><button class="action-link" name="action" value="approve">{{ 'Duyệt hủy' if 'hủy' in row[7] else ('Duyệt thay đổi' if 'thay đổi' in row[7] else 'Duyệt') }}</button></form><form method="post"><input type="hidden" name="id" value="{{ row[0] }}"><input name="PhanHoi" maxlength="1000" placeholder="Lý do từ chối"><button class="action-link danger-link" name="action" value="reject">Từ chối</button></form></div>{% endif %}
                     {% elif row[7] in ("Chờ quản lý","Chờ nhân sự","Chờ quản lý thay đổi","Chờ nhân sự thay đổi","Chờ quản lý hủy","Chờ nhân sự hủy","Đã duyệt") %}

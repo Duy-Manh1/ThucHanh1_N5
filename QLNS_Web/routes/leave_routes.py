@@ -5,7 +5,9 @@ import config
 from database import db
 from utils.decorators import login_required
 from services.common_service import _safe_error, has_permission, is_manager
-from services.attendance.leave_service import (LEAVE_TYPES, _LEAVE_PENDING_DAYS, _create_leave_request, _leave_audit, _leave_days, _leave_notify, _leave_quota, _save_leave_quota, _update_leave_request)
+from services.attendance.attendance_service import today_vietnam
+from services.attendance.work_schedule import save_weekly_schedule
+from services.attendance.leave_service import (LEAVE_TYPES, _LEAVE_PENDING_DAYS, _create_leave_request, _leave_audit, _leave_days, _leave_notify, _leave_quota, _save_leave_quota, _update_leave_request, lock_leave_quota)
 
 bp = Blueprint('leave', __name__)
 
@@ -101,15 +103,7 @@ def nghiphep():
                 days = {int(value) for value in request.form.getlist("Thu")}
                 if not days or any(value not in range(7) for value in days):
                     raise ValueError("Lịch cần có ít nhất một ngày làm việc.")
-                db.execute_batches(
-                    [
-                        ("DELETE FROM LichLamViecNhanVien WHERE MaNV=?", [(employee_id,)]),
-                        (
-                            "INSERT INTO LichLamViecNhanVien(MaNV,Thu) VALUES(?,?)",
-                            [(employee_id, day) for day in sorted(days)],
-                        ),
-                    ]
-                )
+                save_weekly_schedule(employee_id, days, today_vietnam())
                 flash("Đã lưu lịch làm việc theo tuần.", "success")
             elif action == "read_notice" and not leave_admin:
                 db.execute(
@@ -183,178 +177,197 @@ def nghiphep():
                 flash("Đã gửi đơn nghỉ phép.", "success")
             elif action in ("approve", "reject"):
                 leave_id = int(request.form["id"])
-                item = db.query(
-                    "SELECT p.MaNV,p.TrangThai,p.TuNgay,p.DenNgay,p.SoNgay,p.NgayCuTu,p.NgayCuDen,p.SoNgayCu,p.LoaiCu,q.MaQuanLy FROM NghiPhep p LEFT JOIN QuanLyTrucTiep q ON q.MaNV=p.MaNV WHERE p.MaNP=?",
-                    (leave_id,),
-                )[1]
-                if not item:
-                    raise ValueError("Không tìm thấy đơn nghỉ phép.")
-                employee_id, old_state = item[0][0], item[0][1]
-                if old_state not in (
-                    "Chờ quản lý",
-                    "Chờ nhân sự",
-                    "Chờ quản lý hủy",
-                    "Chờ nhân sự hủy",
-                    "Chờ quản lý thay đổi",
-                    "Chờ nhân sự thay đổi",
-                ):
-                    raise ValueError("Đơn không còn ở trạng thái chờ duyệt.")
-                is_direct_manager = (
-                    manager_role and own_id and item[0][9] == own_id
-                )
-                is_hr_reviewer = has_permission("leave.approve_hr")
-                if old_state.startswith("Chờ quản lý") and not (is_direct_manager or is_hr_reviewer):
-                    raise ValueError("Chỉ nhân sự/kế toán được xử lý bước duyệt này.")
-                if old_state.startswith("Chờ nhân sự") and not is_hr_reviewer:
-                    raise ValueError("Đơn đang chờ bước nhân sự.")
-                if not (is_direct_manager or is_hr_reviewer):
-                    raise ValueError("Bạn không có quyền xử lý đơn này.")
-                if action == "reject":
-                    if "hủy" in old_state:
-                        new_state = "Đã duyệt"
-                        db.execute(
-                            "UPDATE NghiPhep SET TrangThai=N'Đã duyệt',PhanHoi=? WHERE MaNP=?",
-                            (request.form.get("PhanHoi", "").strip()[:1000], leave_id),
-                        )
-                    elif "thay đổi" in old_state and item[0][5]:
-                        db.execute(
-                            "UPDATE NghiPhep SET TuNgay=?,DenNgay=?,SoNgay=?,LoaiNghi=?,TrangThai=N'Đã duyệt',NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
-                            (item[0][5], item[0][6], item[0][7], item[0][8], leave_id),
-                        )
-                        new_state = "Đã duyệt"
-                    else:
-                        new_state = "Từ chối"
-                        db.execute(
-                            "UPDATE NghiPhep SET TrangThai=?,PhanHoi=? WHERE MaNP=?",
-                            (new_state, request.form.get("PhanHoi", "").strip()[:1000], leave_id),
-                        )
-                    _leave_notify(
-                        employee_id,
-                        leave_id,
-                        f"Đơn nghỉ {item[0][2]}–{item[0][3]} bị từ chối. {request.form.get('PhanHoi', '').strip()[:300]}",
+                with db.transaction() as tx:
+                    if action == "approve":
+                        employee_id = tx.scalar("SELECT MaNV FROM NghiPhep WHERE MaNP=?", (leave_id,))
+                        if employee_id is None:
+                            raise ValueError("Không tìm thấy đơn nghỉ phép.")
+                        lock_leave_quota(tx, employee_id)
+                    item = tx.query(
+                        "SELECT p.MaNV,p.TrangThai,p.TuNgay,p.DenNgay,p.SoNgay,p.NgayCuTu,p.NgayCuDen,p.SoNgayCu,p.LoaiCu,q.MaQuanLy,p.LoaiNghi FROM NghiPhep p WITH (UPDLOCK,HOLDLOCK) LEFT JOIN QuanLyTrucTiep q ON q.MaNV=p.MaNV WHERE p.MaNP=?",
+                        (leave_id,),
+                    )[1]
+                    if not item:
+                        raise ValueError("Không tìm thấy đơn nghỉ phép.")
+                    employee_id, old_state = item[0][0], item[0][1]
+                    if old_state not in (
+                        "Chờ quản lý",
+                        "Chờ nhân sự",
+                        "Chờ quản lý hủy",
+                        "Chờ nhân sự hủy",
+                        "Chờ quản lý thay đổi",
+                        "Chờ nhân sự thay đổi",
+                    ):
+                        raise ValueError("Đơn không còn ở trạng thái chờ duyệt.")
+                    is_direct_manager = (
+                        manager_role and own_id and item[0][9] == own_id
                     )
-                elif old_state.startswith("Chờ quản lý"):
-                    stem = (
-                        "hủy"
-                        if "hủy" in old_state
-                        else ("thay đổi" if "thay đổi" in old_state else "")
-                    )
-                    new_state = (
-                        ("Chờ nhân sự " + stem).strip()
-                        if require_hr and is_direct_manager
-                        else ("Đã hủy" if stem == "hủy" else "Đã duyệt")
-                    )
-                    db.execute(
-                        "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
-                    )
-                    if new_state.startswith("Chờ nhân sự"):
+                    is_hr_reviewer = has_permission("leave.approve_hr")
+                    if old_state.startswith("Chờ quản lý") and not (is_direct_manager or is_hr_reviewer):
+                        raise ValueError("Chỉ nhân sự/kế toán được xử lý bước duyệt này.")
+                    if old_state.startswith("Chờ nhân sự") and not is_hr_reviewer:
+                        raise ValueError("Đơn đang chờ bước nhân sự.")
+                    if not (is_direct_manager or is_hr_reviewer):
+                        raise ValueError("Bạn không có quyền xử lý đơn này.")
+                    if action == "approve" and not old_state.endswith("hủy") and item[0][10] == "Phép năm":
+                        allocated, carry, used, pending = _leave_quota(employee_id, item[0][2].year, database=tx)
+                        if used + pending > allocated + carry:
+                            raise ValueError("Các đơn đang vượt quỹ phép năm. Hãy đối soát quỹ và các đơn chờ trước khi duyệt.")
+                    if action == "reject":
+                        if "hủy" in old_state:
+                            new_state = "Đã duyệt"
+                            tx.execute(
+                                "UPDATE NghiPhep SET TrangThai=N'Đã duyệt',PhanHoi=? WHERE MaNP=?",
+                                (request.form.get("PhanHoi", "").strip()[:1000], leave_id),
+                            )
+                        elif "thay đổi" in old_state and item[0][5]:
+                            tx.execute(
+                                "UPDATE NghiPhep SET TuNgay=?,DenNgay=?,SoNgay=?,LoaiNghi=?,TrangThai=N'Đã duyệt',NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
+                                (item[0][5], item[0][6], item[0][7], item[0][8], leave_id),
+                            )
+                            new_state = "Đã duyệt"
+                        else:
+                            new_state = "Từ chối"
+                            tx.execute(
+                                "UPDATE NghiPhep SET TrangThai=?,PhanHoi=? WHERE MaNP=?",
+                                (new_state, request.form.get("PhanHoi", "").strip()[:1000], leave_id),
+                            )
                         _leave_notify(
-                            employee_id, leave_id, "Quản lý đã duyệt; đơn đang chờ nhân sự."
+                            employee_id,
+                            leave_id,
+                            f"Đơn nghỉ {item[0][2]}–{item[0][3]} bị từ chối. {request.form.get('PhanHoi', '').strip()[:300]}",
+                            database=tx,
                         )
+                    elif old_state.startswith("Chờ quản lý"):
+                        stem = (
+                            "hủy"
+                            if "hủy" in old_state
+                            else ("thay đổi" if "thay đổi" in old_state else "")
+                        )
+                        new_state = (
+                            ("Chờ nhân sự " + stem).strip()
+                            if require_hr and is_direct_manager
+                            else ("Đã hủy" if stem == "hủy" else "Đã duyệt")
+                        )
+                        tx.execute(
+                            "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
+                        )
+                        if new_state.startswith("Chờ nhân sự"):
+                            _leave_notify(
+                                employee_id, leave_id, "Quản lý đã duyệt; đơn đang chờ nhân sự.",
+                                database=tx,
+                            )
+                        else:
+                            tx.execute(
+                                "UPDATE NghiPhep SET NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
+                                (leave_id,),
+                            )
+                            _leave_notify(
+                                employee_id,
+                                leave_id,
+                                "Đơn nghỉ đã được hủy."
+                                if new_state == "Đã hủy"
+                                else "Đơn nghỉ đã được duyệt.",
+                                database=tx,
+                            )
                     else:
-                        db.execute(
-                            "UPDATE NghiPhep SET NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
-                            (leave_id,),
+                        new_state = "Đã hủy" if "hủy" in old_state else "Đã duyệt"
+                        tx.execute(
+                            "UPDATE NghiPhep SET TrangThai=?,PhanHoi=?,NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
+                            (new_state, request.form.get("PhanHoi", "").strip()[:1000], leave_id),
                         )
                         _leave_notify(
                             employee_id,
                             leave_id,
                             "Đơn nghỉ đã được hủy."
                             if new_state == "Đã hủy"
-                            else "Đơn nghỉ đã được duyệt.",
+                            else "Đơn nghỉ đã được nhân sự duyệt.",
+                            database=tx,
                         )
-                else:
-                    new_state = "Đã hủy" if "hủy" in old_state else "Đã duyệt"
-                    db.execute(
-                        "UPDATE NghiPhep SET TrangThai=?,PhanHoi=?,NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
-                        (new_state, request.form.get("PhanHoi", "").strip()[:1000], leave_id),
-                    )
-                    _leave_notify(
-                        employee_id,
+                    _leave_audit(
                         leave_id,
-                        "Đơn nghỉ đã được hủy."
-                        if new_state == "Đã hủy"
-                        else "Đơn nghỉ đã được nhân sự duyệt.",
+                        employee_id,
+                        action,
+                        old_state,
+                        new_state,
+                        request.form.get("PhanHoi", ""),
+                        actor,
+                        database=tx,
                     )
-                _leave_audit(
-                    leave_id,
-                    employee_id,
-                    action,
-                    old_state,
-                    new_state,
-                    request.form.get("PhanHoi", ""),
-                    actor,
-                )
                 flash("Đã cập nhật trạng thái đơn nghỉ.", "success")
             elif action == "withdraw":
                 leave_id = int(request.form["id"])
-                item = db.query(
-                    "SELECT MaNV,TrangThai,TuNgay,DenNgay FROM NghiPhep WHERE MaNP=?", (leave_id,)
-                )[1]
-                if not item or item[0][0] != own_id:
-                    raise ValueError("Không tìm thấy đơn của bạn.")
-                employee_id, old_state, start, end = item[0]
-                if old_state in (
-                    "Chờ quản lý",
-                    "Chờ nhân sự",
-                    "Chờ quản lý thay đổi",
-                    "Chờ nhân sự thay đổi",
-                ):
-                    if old_state.endswith("thay đổi"):
-                        change = db.query(
-                            "SELECT NgayCuTu,NgayCuDen,SoNgayCu,LoaiCu FROM NghiPhep WHERE MaNP=?",
-                            (leave_id,),
-                        )[1][0]
-                        if change[0]:
-                            db.execute(
-                                "UPDATE NghiPhep SET TuNgay=?,DenNgay=?,SoNgay=?,LoaiNghi=?,TrangThai=N'Đã duyệt',NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
-                                (*change, leave_id),
-                            )
-                            new_state = "Đã duyệt"
+                with db.transaction() as tx:
+                    item = tx.query(
+                        "SELECT MaNV,TrangThai,TuNgay,DenNgay FROM NghiPhep WITH (UPDLOCK,HOLDLOCK) WHERE MaNP=?", (leave_id,)
+                    )[1]
+                    if not item or item[0][0] != own_id:
+                        raise ValueError("Không tìm thấy đơn của bạn.")
+                    employee_id, old_state, start, end = item[0]
+                    if old_state in (
+                        "Chờ quản lý",
+                        "Chờ nhân sự",
+                        "Chờ quản lý thay đổi",
+                        "Chờ nhân sự thay đổi",
+                    ):
+                        if old_state.endswith("thay đổi"):
+                            change = tx.query(
+                                "SELECT NgayCuTu,NgayCuDen,SoNgayCu,LoaiCu FROM NghiPhep WHERE MaNP=?",
+                                (leave_id,),
+                            )[1][0]
+                            if change[0]:
+                                tx.execute(
+                                    "UPDATE NghiPhep SET TuNgay=?,DenNgay=?,SoNgay=?,LoaiNghi=?,TrangThai=N'Đã duyệt',NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
+                                    (*change, leave_id),
+                                )
+                                new_state = "Đã duyệt"
+                            else:
+                                new_state = "Đã rút"
+                                tx.execute(
+                                    "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?",
+                                    (new_state, leave_id),
+                                )
                         else:
                             new_state = "Đã rút"
-                            db.execute(
-                                "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?",
-                                (new_state, leave_id),
+                            tx.execute(
+                                "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
                             )
-                    else:
-                        new_state = "Đã rút"
-                        db.execute(
+                    elif old_state in ("Chờ quản lý hủy", "Chờ nhân sự hủy"):
+                        new_state = "Đã duyệt"
+                        tx.execute(
                             "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
                         )
-                elif old_state in ("Chờ quản lý hủy", "Chờ nhân sự hủy"):
-                    new_state = "Đã duyệt"
-                    db.execute(
-                        "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
-                    )
-                elif old_state == "Đã duyệt":
-                    manager = db.scalar(
-                        "SELECT MaQuanLy FROM QuanLyTrucTiep WHERE MaNV=?", (employee_id,)
-                    )
-                    new_state = (
-                        "Chờ quản lý hủy" if require_manager and manager else "Chờ nhân sự hủy"
-                    )
-                else:
-                    raise ValueError("Đơn này không thể rút hoặc hủy ở trạng thái hiện tại.")
-                db.execute("UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id))
-                _leave_audit(
-                    leave_id,
-                    employee_id,
-                    "withdraw",
-                    old_state,
-                    new_state,
-                    "Nhân viên yêu cầu rút/hủy đơn",
-                    actor,
-                )
-                _leave_notify(
-                    employee_id, leave_id, f"Yêu cầu rút/hủy đơn đang ở trạng thái {new_state}."
-                )
-                if new_state == "Chờ quản lý hủy":
-                    _leave_notify(
-                        manager,
+                    elif old_state == "Đã duyệt":
+                        manager = tx.scalar(
+                            "SELECT MaQuanLy FROM QuanLyTrucTiep WHERE MaNV=?", (employee_id,)
+                        )
+                        new_state = (
+                            "Chờ quản lý hủy" if require_manager and manager else "Chờ nhân sự hủy"
+                        )
+                    else:
+                        raise ValueError("Đơn này không thể rút hoặc hủy ở trạng thái hiện tại.")
+                    tx.execute("UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id))
+                    _leave_audit(
                         leave_id,
-                        f"Có yêu cầu hủy đơn đã duyệt ({start}–{end}) cần bạn xem xét.",
+                        employee_id,
+                        "withdraw",
+                        old_state,
+                        new_state,
+                        "Nhân viên yêu cầu rút/hủy đơn",
+                        actor,
+                        database=tx,
                     )
+                    _leave_notify(
+                        employee_id, leave_id, f"Yêu cầu rút/hủy đơn đang ở trạng thái {new_state}.",
+                        database=tx,
+                    )
+                    if new_state == "Chờ quản lý hủy":
+                        _leave_notify(
+                            manager,
+                            leave_id,
+                            f"Có yêu cầu hủy đơn đã duyệt ({start}–{end}) cần bạn xem xét.",
+                            database=tx,
+                        )
                 flash("Đã ghi nhận yêu cầu rút/hủy đơn.", "success")
             elif action == "change":
                 leave_id = int(request.form["id"])
