@@ -1,0 +1,64 @@
+.guide-layout {
+    display: grid;
+    grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
+    align-items: start;
+    gap: 1rem;
+}
+
+.guide-index {
+    position: sticky;
+    top: 1rem;
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    padding: 1rem;
+}
+
+.guide-index h2 {
+    font-size: 1rem;
+    margin: 0 0 .5rem;
+}
+
+.guide-index ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.guide-index a {
+    display: block;
+    padding: .45rem .35rem;
+}
+
+.guide-topic {
+    scroll-margin-top: 1rem;
+}
+
+.guide-topic .panel-head {
+    flex-wrap: wrap;
+    gap: .5rem 1rem;
+}
+
+.guide-topic ol {
+    margin: 0;
+    padding: .25rem 1.5rem 1.15rem 2.5rem;
+}
+
+.guide-topic li + li {
+    margin-top: .55rem;
+}
+
+.guide-topic:target {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+}
+
+@media (max-width: 760px) {
+    .guide-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .guide-index {
+        position: static;
+        max-height: none;
+    }
+}

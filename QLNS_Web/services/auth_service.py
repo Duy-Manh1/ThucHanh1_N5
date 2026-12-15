@@ -4,24 +4,70 @@ import hashlib
 import hmac
 import time
 from datetime import timedelta
+from math import ceil
 
 from flask import current_app, session
 
 from database import db
 from services.common_service import _utcnow
+from utils.auth import login
 
 LOGIN_MAX_FAILS = 5
 LOGIN_LOCK_SECONDS = 300
-_login_fails = {}
+_next_login_cleanup = 0.0
 
 
-def _login_locked(key):
-    n, ts = _login_fails.get(key, (0, 0))
-    if n >= LOGIN_MAX_FAILS and time.time() - ts < LOGIN_LOCK_SECONDS:
-        return int(LOGIN_LOCK_SECONDS - (time.time() - ts)) + 1
-    if n >= LOGIN_MAX_FAILS:
-        _login_fails.pop(key, None)
-    return 0
+def authenticate(username, password, remote_addr):
+    key_input = f"{remote_addr or ''}\0{username.casefold()}".encode()
+    secret = current_app.secret_key
+    key_hash = hmac.new(secret.encode() if isinstance(secret, str) else secret, key_input, hashlib.sha256).hexdigest()
+    _prune_login_attempts()
+    with db.transaction() as tx:
+        lock = tx.scalar("""
+            SET NOCOUNT ON;
+            IF @@TRANCOUNT=0 BEGIN TRAN;
+            DECLARE @resource nvarchar(255)=?, @result int;
+            EXEC @result=sys.sp_getapplock @Resource=@resource,@LockMode='Exclusive',
+                 @LockOwner='Transaction',@LockTimeout=5000,@DbPrincipal='public';
+            SELECT @result;
+        """, (f"login:{key_hash}",))
+        if lock is None or lock < 0:
+            return None, 1
+        _, rows = tx.query(
+            "SELECT Attempts,ExpiresAt FROM LoginThrottle WITH (UPDLOCK,ROWLOCK) WHERE KeyHash=?",
+            (key_hash,),
+        )
+        now = _utcnow()
+        live = bool(rows and rows[0][1] > now)
+        attempts = rows[0][0] if live else 0
+        if attempts >= LOGIN_MAX_FAILS:
+            return None, ceil((rows[0][1] - now).total_seconds())
+        user = login(username, password, database=tx)
+        if user:
+            if rows:
+                tx.execute("DELETE FROM LoginThrottle WHERE KeyHash=?", (key_hash,))
+            return user, 0
+        expires_at = _utcnow() + timedelta(seconds=LOGIN_LOCK_SECONDS)
+        if rows:
+            tx.execute("UPDATE LoginThrottle SET Attempts=?,ExpiresAt=? WHERE KeyHash=?",
+                       (attempts + 1, expires_at, key_hash))
+        else:
+            tx.execute("INSERT INTO LoginThrottle(KeyHash,Attempts,ExpiresAt) VALUES(?,?,?)",
+                       (key_hash, 1, expires_at))
+    return None, 0
+
+
+def _prune_login_attempts():
+    global _next_login_cleanup
+    now = time.monotonic()
+    if now < _next_login_cleanup:
+        return
+    _next_login_cleanup = now + 60
+    try:
+        db.execute("DELETE TOP (500) FROM LoginThrottle WHERE ExpiresAt<=SYSUTCDATETIME()")
+    except Exception:
+        current_app.logger.exception("Could not prune expired login attempts")
+
 
 def _otp_hash(code, manv, requester):
     payload = f"{requester}:{manv}:{code}".encode()

@@ -104,6 +104,9 @@ COMPANY = {
 }
 
 # Nhận diện khuôn mặt chỉ hỗ trợ xác minh sơ bộ; cần hiệu chuẩn trên dữ liệu thực tế.
+FACE_ATTENDANCE_MODE = os.environ.get("FACE_ATTENDANCE_MODE", "match").strip().lower()
+if FACE_ATTENDANCE_MODE not in ("match", "camera"):
+    raise ValueError("FACE_ATTENDANCE_MODE must be match or camera")
 FACE_MATCH_THRESHOLD = float(os.environ.get("FACE_MATCH_THRESHOLD", "0.82"))
 FACE_ANTISPOOF_THRESHOLD = float(os.environ.get("FACE_ANTISPOOF_THRESHOLD", "0.70"))
 FACE_LIVENESS_THRESHOLD = float(os.environ.get("FACE_LIVENESS_THRESHOLD", "0.70"))

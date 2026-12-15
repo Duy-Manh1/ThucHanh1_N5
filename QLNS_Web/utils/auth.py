@@ -53,9 +53,9 @@ def needs_rehash(stored: str) -> bool:
     return parsed is not None and parsed[0] < _ITERATIONS
 
 
-def login(username: str, password: str):
+def login(username: str, password: str, *, database=db):
     """Trả về thông tin tài khoản hợp lệ; tài khoản nhân viên đã nghỉ bị từ chối."""
-    rows = db.query(
+    rows = database.query(
         """SELECT t.TenDangNhap,t.MatKhau,v.TenVaiTro,t.MaNV,t.SecurityVersion,n.TrangThai,t.TrangThai
            FROM TaiKhoan t JOIN VaiTro v ON v.MaVaiTro=t.MaVaiTro
            LEFT JOIN NhanVien n ON n.MaNV=t.MaNV WHERE t.TenDangNhap=?""",
@@ -69,9 +69,9 @@ def login(username: str, password: str):
         if needs_rehash(rows[0][1]) and 10 <= len(password) <= 256:
             # Nâng cấp băm cũ ngay khi đăng nhập đúng; lỗi ở bước này không được chặn đăng nhập.
             try:
-                db.execute(
-                    "UPDATE TaiKhoan SET MatKhau=? WHERE TenDangNhap=?",
-                    (hash_password(password), rows[0][0]),
+                database.execute(
+                    "UPDATE TaiKhoan SET MatKhau=? WHERE TenDangNhap=? AND MatKhau=?",
+                    (hash_password(password), rows[0][0], rows[0][1]),
                 )
             except Exception:
                 pass

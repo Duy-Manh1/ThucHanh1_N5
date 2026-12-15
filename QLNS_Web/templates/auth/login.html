@@ -4,44 +4,41 @@
     <main class="login-wrap">
         <section class="login-layout" aria-labelledby="login-title">
             <div class="login-story">
-                <a class="brand login-brand" href="{{ url_for('accounts.login') }}"><span class="logo" aria-hidden="true">Q</span><span class="brand-copy"><strong>Quản lý nhân sự</strong></span></a>
-                <div class="story-copy">
-                    <span class="eyebrow">MỘT KHÔNG GIAN. MỌI NGHIỆP VỤ.</span>
-                    <h1>
-                        Con người là
-                        <br>
-                        <em>trung tâm</em> vận hành.
-                    </h1>
-                    <p>Từ hồ sơ nhân viên đến chấm công và lương thưởng — mọi thứ được kết nối gọn gàng.</p>
+                <div class="brand login-brand">
+                    <span class="logo" aria-hidden="true">Q</span>
+                    <span class="brand-copy"><strong>QLNS Web</strong></span>
                 </div>
-                <div class="story-footer"><span class="story-dot"></span> Hệ thống quản lý nhân sự nội bộ <span>© 2026</span></div>
-                <div class="story-shape" aria-hidden="true">
-                    <span></span><span></span><span></span>
-                </div>
+                <p class="login-story-title">Quản lý nhân sự</p>
+                <img class="login-illustration"
+                     src="{{ url_for('static', filename='images/login-hr-workspace.webp') }}"
+                     width="760" height="760" alt="" fetchpriority="high">
             </div>
             <div class="login-card">
                 <div class="login-form">
-                    <span class="eyebrow blue">CỔNG THÔNG TIN NỘI BỘ</span>
-                    <h2 id="login-title">Chào mừng trở lại</h2>
-                    <p class="muted">Đăng nhập để tiếp tục công việc của bạn.</p>
+                    <h1 id="login-title">Đăng nhập</h1>
+                    {% with messages=get_flashed_messages(with_categories=true) %}
+                        {% for category, message in messages %}
+                            <div class="flash {{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</div>
+                        {% endfor %}
+                    {% endwith %}
                     <form method="post">
-                        <label for="username">Tên đăng nhập</label>
-                        <input id="username"
-                               name="username"
-                               autocomplete="username"
-                               placeholder="Nhập tên đăng nhập"
-                               required>
-                        <label for="password">Mật khẩu</label>
-                        <input id="password"
-                               type="password"
-                               name="password"
-                               autocomplete="current-password"
-                               placeholder="Nhập mật khẩu"
-                               required>
-                        <button class="btn primary full"
-                                type="submit">Đăng nhập <span aria-hidden="true">→</span></button>
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="field">
+                            <label for="username">Tên đăng nhập</label>
+                            <input id="username" name="username" autocomplete="username"
+                                   autocapitalize="none" spellcheck="false" required>
+                        </div>
+                        <div class="field">
+                            <label for="password">Mật khẩu</label>
+                            <div class="login-password">
+                                <input id="password" type="password" name="password" autocomplete="current-password" required>
+                                <button type="button" class="login-password-toggle" data-password-toggle
+                                        aria-controls="password" aria-label="Hiện mật khẩu" hidden>Hiện</button>
+                            </div>
+                        </div>
+                        <button class="btn primary full" type="submit">Đăng nhập</button>
                     </form>
-                    <p class="login-foot"><span aria-hidden="true">⌑</span> Phiên đăng nhập được bảo vệ an toàn</p>
+                    <p class="login-help">Quên mật khẩu? Liên hệ quản trị viên.</p>
                 </div>
             </div>
         </section>

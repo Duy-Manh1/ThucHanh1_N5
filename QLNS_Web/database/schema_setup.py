@@ -2,7 +2,9 @@ import re
 import unicodedata
 
 import db
+from . import db as transactional_db
 from .reporting_history import ensure_reporting_history
+from .payroll_sources import ensure_payroll_sources
 
 
 _KY_MAC_DINH = {
@@ -19,21 +21,21 @@ def _bo_dau(t):
     return "".join(ch for ch in t if unicodedata.category(ch) != "Mn")
 
 
-def assign_codes():
+def assign_codes(database=db):
     """Cấp Mã NV hiển thị = NV + số thứ tự chung 2 chữ số + ký hiệu phòng ở cuối (NV01KT, NV02NS...)."""
-    rows = db.query(
+    rows = database.query(
         "SELECT n.MaNV,p.KyHieu FROM NhanVien n LEFT JOIN PhongBan p ON p.MaPB=n.MaPB WHERE n.MaNVHT IS NULL ORDER BY n.MaNV"
     )[1]
     if not rows:
         return
     mx = 0
-    for (code,) in db.query("SELECT MaNVHT FROM NhanVien WHERE MaNVHT IS NOT NULL")[1]:
+    for (code,) in database.query("SELECT MaNVHT FROM NhanVien WHERE MaNVHT IS NOT NULL")[1]:
         m = re.fullmatch(r"NV(\d+)[A-Z]*", code or "")
         if m:
             mx = max(mx, int(m.group(1)))
     for manv, ky in rows:
         mx += 1
-        db.execute(
+        database.execute(
             "UPDATE NhanVien SET MaNVHT=? WHERE MaNV=?",
             ("NV%02d%s" % (mx, (ky or "").upper()), manv),
         )
@@ -248,6 +250,16 @@ def ensure_schema():
     db.execute(
         "IF OBJECT_ID('TaiKhoanOTP','U') IS NULL CREATE TABLE TaiKhoanOTP(MaNV INT NOT NULL PRIMARY KEY REFERENCES NhanVien(MaNV) ON DELETE CASCADE, RequestedBy NVARCHAR(50) NOT NULL, Channel NVARCHAR(10) NOT NULL, CodeHash CHAR(64) NOT NULL, SentAt DATETIME2 NOT NULL, ExpiresAt DATETIME2 NOT NULL, Attempts INT NOT NULL DEFAULT 0)"
     )
+    db.execute("""
+        IF OBJECT_ID('LoginThrottle','U') IS NULL CREATE TABLE LoginThrottle(
+            KeyHash CHAR(64) NOT NULL PRIMARY KEY, Attempts INT NOT NULL, ExpiresAt DATETIME2 NOT NULL,
+            CONSTRAINT CK_LoginThrottle_Attempts CHECK(Attempts>0))
+    """)
+    db.execute("""
+        IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('LoginThrottle')
+                      AND name='IX_LoginThrottle_ExpiresAt')
+        CREATE INDEX IX_LoginThrottle_ExpiresAt ON LoginThrottle(ExpiresAt)
+    """)
     db.execute(
         "IF OBJECT_ID('TepHopDong','U') IS NULL CREATE TABLE TepHopDong(MaTep INT IDENTITY(1,1) PRIMARY KEY, MaHD INT NOT NULL REFERENCES HopDong(MaHD) ON DELETE CASCADE, TenTep NVARCHAR(255) NOT NULL, DinhDang VARCHAR(10) NOT NULL, TepData VARBINARY(MAX) NOT NULL, NoiDung NVARCHAR(MAX) NOT NULL, NguoiTao NVARCHAR(50) NOT NULL, NgayTao DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME())"
     )
@@ -323,10 +335,13 @@ def ensure_schema():
         "IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE name='IX_ChamCongSuKien_Employee_WorkDate') CREATE INDEX IX_ChamCongSuKien_Employee_WorkDate ON ChamCongSuKien(MaNV,NgayCong,MaSuKien)"
     )
     db.execute(
-        "INSERT INTO ChamCongSuKien(MaNV,NgayCong,MaCC,ThoiDiem,LoaiSuKien,Nguon,KetQua,NguoiThucHien,ChiTiet) SELECT c.MaNV,c.Ngay,c.MaCC,DATEADD(SECOND,DATEDIFF(SECOND,CAST('00:00:00' AS TIME),c.GioVao),CAST(c.Ngay AS DATETIME2)),N'in',N'legacy',N'imported',N'system',N'Migrated from daily attendance summary' FROM ChamCong c WHERE c.GioVao IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ChamCongSuKien e WHERE e.MaCC=c.MaCC AND e.LoaiSuKien=N'in' AND e.Nguon=N'legacy')"
-    )
-    db.execute(
-        "INSERT INTO ChamCongSuKien(MaNV,NgayCong,MaCC,ThoiDiem,LoaiSuKien,Nguon,KetQua,NguoiThucHien,ChiTiet) SELECT c.MaNV,c.Ngay,c.MaCC,DATEADD(SECOND,DATEDIFF(SECOND,CAST('00:00:00' AS TIME),c.GioRa),CAST(c.Ngay AS DATETIME2)),N'out',N'legacy',N'imported',N'system',N'Migrated from daily attendance summary' FROM ChamCong c WHERE c.GioRa IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ChamCongSuKien e WHERE e.MaCC=c.MaCC AND e.LoaiSuKien=N'out' AND e.Nguon=N'legacy')"
+        """INSERT INTO ChamCongSuKien(MaNV,NgayCong,MaCC,ThoiDiem,LoaiSuKien,Nguon,KetQua,NguoiThucHien,ChiTiet)
+        SELECT c.MaNV,c.Ngay,c.MaCC,DATEADD(SECOND,DATEDIFF(SECOND,CAST('00:00:00' AS TIME),p.Gio),
+            CAST(DATEADD(day,CASE WHEN p.Loai=N'out' AND c.GioRa<c.GioVao THEN 1 ELSE 0 END,c.Ngay) AS DATETIME2)),
+            p.Loai,N'legacy',N'imported',N'system',N'Migrated from daily attendance summary'
+        FROM ChamCong c CROSS APPLY (VALUES(N'in',c.GioVao),(N'out',c.GioRa)) p(Loai,Gio)
+        WHERE p.Gio IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ChamCongSuKien e
+            WHERE e.MaNV=c.MaNV AND e.NgayCong=c.Ngay AND e.LoaiSuKien IN(N'in',N'out',N'delete'))"""
     )
     db.execute(
         "IF OBJECT_ID('CaLamViec','U') IS NULL CREATE TABLE CaLamViec(MaCa INT IDENTITY PRIMARY KEY,TenCa NVARCHAR(80) NOT NULL UNIQUE,GioBatDau TIME NOT NULL,GioKetThuc TIME NOT NULL,QuaDem BIT NOT NULL DEFAULT 0,PhutAnHan SMALLINT NOT NULL DEFAULT 0,TrangThai BIT NOT NULL DEFAULT 1,CHECK(GioBatDau<>GioKetThuc),CHECK(PhutAnHan BETWEEN 0 AND 240))"
@@ -392,6 +407,19 @@ def ensure_schema():
     db.execute(
         "IF OBJECT_ID('LichLamViecNhanVien','U') IS NULL CREATE TABLE LichLamViecNhanVien(MaNV INT NOT NULL REFERENCES NhanVien(MaNV) ON DELETE CASCADE,Thu TINYINT NOT NULL CHECK(Thu BETWEEN 0 AND 6),CONSTRAINT PK_LichLamViecNhanVien PRIMARY KEY(MaNV,Thu))"
     )
+    db.execute("""
+        IF OBJECT_ID('LichTuanHieuLuc','U') IS NULL CREATE TABLE LichTuanHieuLuc(
+            MaNV INT NOT NULL REFERENCES NhanVien(MaNV) ON DELETE CASCADE,
+            TuNgay DATE NOT NULL, WeekMask TINYINT NOT NULL CHECK(WeekMask BETWEEN 1 AND 127),
+            CONSTRAINT PK_LichTuanHieuLuc PRIMARY KEY(MaNV,TuNgay))
+    """)
+    db.execute("""
+        INSERT INTO LichTuanHieuLuc(MaNV,TuNgay,WeekMask)
+        SELECT w.MaNV,CONVERT(date,'19000101'),SUM(POWER(2,CONVERT(int,w.Thu)))
+        FROM LichLamViecNhanVien w
+        WHERE NOT EXISTS(SELECT 1 FROM LichTuanHieuLuc h WHERE h.MaNV=w.MaNV)
+        GROUP BY w.MaNV
+    """)
     db.execute(
         "IF OBJECT_ID('QuanLyTrucTiep','U') IS NULL CREATE TABLE QuanLyTrucTiep(MaNV INT NOT NULL PRIMARY KEY REFERENCES NhanVien(MaNV) ON DELETE CASCADE,MaQuanLy INT NOT NULL REFERENCES NhanVien(MaNV))"
     )
@@ -454,4 +482,9 @@ def ensure_schema():
     db.execute(";WITH RankedKpiItems AS (SELECT MaKhoan,TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) AS ReviewId,ROW_NUMBER() OVER(PARTITION BY TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) ORDER BY MaKhoan) AS RowNum FROM PayrollItem WHERE LyDo LIKE N'KPI:%' AND TRY_CONVERT(BIGINT,SUBSTRING(LyDo,5,500)) IS NOT NULL) UPDATE p SET KPIReviewId=r.ReviewId FROM PayrollItem p JOIN RankedKpiItems r ON r.MaKhoan=p.MaKhoan WHERE r.RowNum=1 AND p.KPIReviewId IS NULL")
     db.execute("IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('PayrollItem') AND name='UX_PayrollItem_KPIReviewId') CREATE UNIQUE INDEX UX_PayrollItem_KPIReviewId ON PayrollItem(KPIReviewId) WHERE KPIReviewId IS NOT NULL")
     ensure_reporting_history(db)
+    from .operations_schema import ensure_checklist_owner_ids, ensure_operations, reconcile_existing_shift_deviations
+    ensure_operations(db)
+    ensure_checklist_owner_ids(transactional_db)
+    ensure_payroll_sources(transactional_db)
+    reconcile_existing_shift_deviations(db)
 
