@@ -7,37 +7,10 @@
             <h1>Hồ sơ điện tử</h1>
             <p>{{ employee[1] }} · Mã {{ employee[2] }}. Tệp được mã hóa trước khi lưu trong cơ sở dữ liệu.</p>
         </div>
-        <div class="heading-actions">{% if admin %}<a class="btn secondary"
+        <div class="heading-actions">{% if admin %}<a class="btn secondary" href="{{ url_for('operations.checklist', employee=employee[0]) }}">Checklist tiếp nhận / nghỉ việc</a><a class="btn secondary"
                                                       href="{{ url_for('employees.employee_record_retention') }}">Rà hạn lưu</a>{% endif %}<a class="btn secondary"
                                                                                                                                     href="{{ url_for('employees.employee_profile_audit', manv=employee[0]) }}">Nhật ký hồ sơ</a><a class="btn secondary"
                                                                                                                                                                                                                          href="{{ url_for('departments.module', key='nhanvien') if admin else url_for('attendance.chamcong') }}">Quay lại</a></div>
-    </div>
-    <div class="panel form-panel">
-        <div class="panel-head">
-            <div>
-                <h2>Thông tin hồ sơ nhân viên</h2>
-                <p>Mã nhân viên: {{ profile.MaNVHT }} · Chức vụ và phòng ban được quản lý riêng.</p>
-            </div>
-        </div>
-        {% if can_edit_profile %}
-        <form method="post" enctype="multipart/form-data" class="data-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="action" value="profile_update">
-            <div class="form-grid">
-                <div class="field"><label for="HoTen">Họ tên *</label><input id="HoTen" name="HoTen" value="{{ profile.HoTen }}" maxlength="100" required></div>
-                <div class="field"><label for="NgaySinh">Ngày sinh</label><input id="NgaySinh" name="NgaySinh" type="date" value="{{ profile.NgaySinh.isoformat() if profile.NgaySinh else '' }}"></div>
-                <div class="field"><label for="GioiTinh">Giới tính</label><select id="GioiTinh" name="GioiTinh"><option value="">-- Chọn --</option>{% for gender in ('Nam','Nữ','Khác') %}<option value="{{ gender }}"{% if profile.GioiTinh==gender %} selected{% endif %}>{{ gender }}</option>{% endfor %}</select></div>
-                <div class="field"><label for="SDT">Số điện thoại</label><input id="SDT" name="SDT" type="tel" value="{{ profile.SDT or '' }}" maxlength="20"></div>
-                <div class="field"><label for="Email">Email</label><input id="Email" name="Email" type="email" value="{{ profile.Email or '' }}" maxlength="100"></div>
-                <div class="field"><label for="CCCD">CCCD</label><input id="CCCD" name="CCCD" value="{{ profile.CCCD or '' }}" maxlength="20" inputmode="numeric"></div>
-                <div class="field"><label for="DiaChi">Địa chỉ</label><input id="DiaChi" name="DiaChi" value="{{ profile.DiaChi or '' }}" maxlength="255"></div>
-                <div class="field"><label for="AnhHoSo">Ảnh hồ sơ chấm công</label><input id="AnhHoSo" name="AnhHoSo" type="file" accept="image/jpeg,image/png,image/webp"><small>Ảnh JPEG, PNG hoặc WEBP, tối đa 5 MB. Thay ảnh sẽ yêu cầu đăng ký lại khuôn mặt.</small></div>
-            </div>
-            <div class="form-actions"><button class="btn primary" type="submit">Lưu hồ sơ nhân viên</button></div>
-        </form>
-        {% else %}
-        <div class="data-form"><p>Thông tin cá nhân chỉ quản trị viên được xem và cập nhật.</p></div>
-        {% endif %}
     </div>
     <div class="panel form-panel">
         <div class="panel-head">
@@ -90,7 +63,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {% for document in documents %}<tr><td>{{ document[1] }}</td><td>{{ document[2] }}</td><td>{{ document[4] or '—' }}</td><td>{% if document[5] and document[5] < today %}<span class="status-pill">Quá hạn lưu</span>{% else %}{{ document[5] or 'Chưa đặt' }}{% endif %}</td><td>{{ document[6] }}</td><td>{{ document[7] }}</td><td><a class="action-link"
+                    {% for document in documents %}<tr><td>{{ document[1] }}</td><td>{{ document[2] }}</td><td>{{ document[4] or '—' }}</td><td>{% if document[5] and document[5] < today %}<span class="status-tag status-error">Quá hạn lưu</span>{% else %}{{ document[5] or 'Chưa đặt' }}{% endif %}</td><td>{{ document[6] }}</td><td>{{ document[7] }}</td><td><a class="action-link"
                                                                                                                                                                                                                                                                                                                                                             href="{{ url_for('employees.download_employee_record',ma_tep=document[0]) }}">Tải xuống</a></td></tr>
                 {% else %}<tr><td class="empty" colspan="7">Chưa có tài liệu.</td></tr>{% endfor %}
             </tbody>

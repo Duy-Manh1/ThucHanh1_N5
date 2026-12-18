@@ -95,6 +95,7 @@ def calculate_overtime_pay(
     work_weekdays=None,
     holidays=None,
     rates=None,
+    is_workday=None,
 ):
     """Calculate OT pay by calendar type; add the extra 20% for night OT.
 
@@ -119,7 +120,7 @@ def calculate_overtime_pay(
             boundary = min(end, _next_pay_boundary(cursor))
             if cursor.date() in holiday_dates:
                 multiplier = applied_rates["holiday"]
-            elif cursor.weekday() not in work_weekdays:
+            elif not (is_workday(cursor.date()) if is_workday else cursor.weekday() in work_weekdays):
                 multiplier = applied_rates["weekly_rest_day"]
             else:
                 multiplier = applied_rates["ordinary_day"]

@@ -3,7 +3,9 @@ from cryptography.fernet import InvalidToken
 from datetime import date, datetime, timedelta
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.utils import secure_filename
+from pyodbc import Error as DatabaseError
 from database import db
+from database.reporting_history import WRITE_JOB_HISTORY
 from utils.decorators import login_required
 import io
 import os
@@ -150,17 +152,37 @@ def employee_self_profile():
     )
 
 
+def _audit_denied_record_access(manv, action, ma_tep=None):
+    actor = session["user"]["user"]
+    try:
+        db.execute(
+            """INSERT INTO NhatKyHoSoTep(MaTep,MaNV,ThaoTac,NguoiThucHien)
+               SELECT ?,MaNV,?,? FROM NhanVien WHERE MaNV=?""",
+            (ma_tep, action, actor, manv),
+        )
+    except DatabaseError:
+        current_app.logger.exception(
+            "Could not audit denied employee document access: employee=%s document=%s action=%s actor=%s",
+            manv, ma_tep, action, actor,
+        )
+
+
 @bp.route("/nhanvien/tai-lieu/<int:ma_tep>/tai-xuong")
 @login_required
 def download_employee_record(ma_tep):
+    manv = db.scalar("SELECT MaNV FROM HoSoTepNhanVien WHERE MaTep=?", (ma_tep,))
+    if manv is None:
+        return "Không tìm thấy tài liệu.", 404
+    if not _can_access_employee_records(manv):
+        _audit_denied_record_access(manv, "download_denied", ma_tep)
+        return "Bạn không có quyền tải tài liệu này.", 403
     rows = db.query(
-        "SELECT MaNV,TenTep,DinhDang,DuLieu FROM HoSoTepNhanVien WHERE MaTep=?", (ma_tep,)
+        "SELECT TenTep,DinhDang,DuLieu FROM HoSoTepNhanVien WHERE MaTep=? AND MaNV=?",
+        (ma_tep, manv),
     )[1]
     if not rows:
         return "Không tìm thấy tài liệu.", 404
-    manv, filename, extension, encrypted = rows[0]
-    if not _can_access_employee_records(manv):
-        return "Bạn không có quyền tải tài liệu này.", 403
+    filename, extension, encrypted = rows[0]
     try:
         content = _employee_record_cipher().decrypt(bytes(encrypted))
     except (InvalidToken, RuntimeError):
@@ -205,18 +227,6 @@ def employee_record_retention():
 def dieuchuyen():
     if not has_permission("employees.edit"):
         return redirect(url_for("dashboard.dashboard"))
-    try:
-        db.execute("""IF OBJECT_ID('LichSuDieuChuyen','U') IS NULL
-    CREATE TABLE LichSuDieuChuyen(
-      MaDieuChuyen INT IDENTITY(1,1) PRIMARY KEY,
-      MaNV INT NOT NULL REFERENCES NhanVien(MaNV),
-      MaPB_Cu INT NULL REFERENCES PhongBan(MaPB),
-      MaPB_Moi INT NOT NULL REFERENCES PhongBan(MaPB),
-      ThoiDiemChuyen DATETIME2(0) NOT NULL,
-      LyDo NVARCHAR(500) NULL,
-      NguoiThucHien NVARCHAR(100) NULL)""")
-    except Exception as e:
-        flash(_safe_error(e, "Không tạo được bảng lịch sử điều chuyển."), "error")
     if request.method == "POST":
         try:
             manv = int(request.form["MaNV"])
@@ -235,19 +245,26 @@ def dieuchuyen():
                 raise ValueError("Phòng ban mới không tồn tại hoặc đã ngừng hoạt động.")
             db.execute(
                 """SET XACT_ABORT ON; BEGIN TRAN;
-      INSERT INTO LichSuDieuChuyen(MaNV,MaPB_Cu,MaPB_Moi,ThoiDiemChuyen,LyDo,NguoiThucHien)
-      VALUES(?,?,?,?,?,?);
-      UPDATE NhanVien SET MaPB=? WHERE MaNV=?;
-      COMMIT;""",
+      DECLARE @employee int=?, @old int=?, @department int=?, @moved_at datetime2(0)=?,
+              @reason nvarchar(500)=?, @actor nvarchar(50)=?, @effective date;
+      SET @effective=CONVERT(date,@moved_at);
+      UPDATE NhanVien SET MaPB=@department
+      WHERE MaNV=@employee AND ISNULL(MaPB,0)=ISNULL(@old,0) AND TrangThai=N'Đang làm';
+      IF @@ROWCOUNT<>1 THROW 51055,N'Hồ sơ đã thay đổi hoặc nhân viên đã nghỉ việc.',1;
+      IF EXISTS(
+          SELECT 1 FROM LichSuDieuChuyen WHERE MaNV=@employee AND ThoiDiemChuyen>@moved_at
+      ) THROW 51056,N'Ngày điều chuyển không được trước mốc công tác hiện tại.',1;
+      INSERT INTO LichSuDieuChuyen(MaNV,MaPB_Cu,MaPB_Moi,ThoiDiemChuyen,LyDo,NguoiThucHien,DaDongBoCongTac)
+      VALUES(@employee,@old,@department,@moved_at,@reason,@actor,1);
+      SET @reason=COALESCE(@reason,N'Điều chuyển phòng ban');
+      """ + WRITE_JOB_HISTORY + "COMMIT;",
                 (
                     manv,
                     pb_cu,
                     pb_moi,
                     thoi_diem,
-                    request.form.get("LyDo", "").strip() or None,
+                    request.form.get("LyDo", "").strip()[:500] or None,
                     session["user"]["user"],
-                    pb_moi,
-                    manv,
                 ),
             )
             flash("Đã điều chuyển nhân viên và lưu ngày giờ chuyển.", "success")
@@ -286,6 +303,8 @@ def dieuchuyen():
 @login_required
 def employee_records(manv):
     if not _can_access_employee_records(manv):
+        if request.method in ("GET", "HEAD"):
+            _audit_denied_record_access(manv, "view_list_denied")
         return "Bạn không có quyền truy cập hồ sơ nhân viên này.", 403
     employee = _employee_header(manv)
     if not employee:

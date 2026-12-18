@@ -104,24 +104,29 @@
                 {% if edit %}
                     <input type="hidden" name="id" value="{{ request.args.get('edit') }}">
                 {% endif %}
-                {% if key=="nhanvien" %}
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    {% if not edit %}
-                        <input type="hidden"
-                               name="employee_source_key"
-                               value="{{ employee_source_key }}">
-                    {% endif %}
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% if key=="nhanvien" and not edit %}
+                    <input type="hidden"
+                           name="employee_source_key"
+                           value="{{ employee_source_key }}">
                 {% endif %}
                 <input type="hidden" name="action" value="{{'update' if edit else 'add'}}">
                 {% if key=="nhanvien" and edit %}
                     <div class="form-grid">
                         <div class="field">
-                            <label for="NgayHieuLuc">Ngày hiệu lực thay đổi</label><input id="NgayHieuLuc"
+                            <label for="NgayHieuLuc">Ngày hiệu lực thay đổi hoặc tuyển lại</label><input id="NgayHieuLuc"
                                                                                           name="NgayHieuLuc"
                                                                                           type="date"
                                                                                           value="{{ today }}"
                                                                                           required>
                         </div>
+                        {% if not assignment_only %}
+                            <div class="field">
+                                <label for="reporting-exit-date">Ngày nghỉ việc có hiệu lực</label>
+                                <input id="reporting-exit-date" name="NgayNghiViecHieuLuc" type="date" value="{{ employee_exit_date or '' }}" max="{{ today }}">
+                                <small>Ngày đầu tiên nhân viên không còn làm việc. Bắt buộc khi chuyển sang Đã nghỉ việc.</small>
+                            </div>
+                        {% endif %}
                         <div class="field">
                             <label for="LyDoDieuChinh">Lý do thay đổi</label><input id="LyDoDieuChinh"
                                                                                     name="LyDoDieuChinh"
@@ -131,7 +136,7 @@
                     </div>
                 {% endif %}
                 <div class="form-grid">
-                    {% for col,label,typ,required in form_fields %}
+                    {% for col,label,typ,required in m.fields %}
                         <div class="field">
                             <label>{{ label }}{% if required %} *{% endif %}</label>{% if typ=="image" %}<input name="{{ col }}" type="file" accept="image/jpeg,image/png,image/webp">{% if edit and edit[col] %}<img src="{{ url_for('attendance.nhanvien_anh',manv=edit_id) }}"
                                                                                                                                                                                                                       alt="Ảnh hồ sơ hiện tại"
@@ -168,7 +173,7 @@
     <div class="panel-head">
         <div>
             <h2>Danh sách {{ m.title|lower }}</h2>
-            <p>{{ rows|length }} bản ghi được hiển thị</p>
+            <p>Trang {{ page }} · {{ rows|length }} bản ghi</p>
         </div>
         <form class="search" method="get">
             <input name="q"
@@ -185,7 +190,7 @@
             <tbody>
                 {% for row in rows %}
                     <tr>
-                        <td>{{ loop.index }}</td>
+                        <td>{{ (page - 1) * page_size + loop.index }}</td>
                         {% for v in row[s0:] %}
                             <td>{{ v if v is not none else '—' }}</td>
                         {% endfor %}
@@ -215,6 +220,12 @@
             </tbody>
         </table>
     </div>
+    {% if page > 1 or has_next_page %}
+        <nav class="filter-form" aria-label="Phân trang danh sách">
+            {% if page > 1 %}<a class="btn secondary" href="{{ url_for('departments.module', key=key, q=search, page=page-1) }}">← Trang trước</a>{% endif %}
+            {% if has_next_page %}<a class="btn secondary" href="{{ url_for('departments.module', key=key, q=search, page=page+1) }}">Trang sau →</a>{% endif %}
+        </nav>
+    {% endif %}
 </div>
 {% endblock %}
 

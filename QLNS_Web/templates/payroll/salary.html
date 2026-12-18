@@ -28,9 +28,12 @@
             <h2>Quy trình kỳ lương</h2>
             <p>Trạng thái hiện tại: <strong>{{ period_status }}</strong>. Mỗi lần tính lại tạo phiên bản và lưu người thực hiện.</p>
         </div>
+        <a class="btn secondary" href="{{ url_for('operations.payroll_review', period='%04d-%02d'|format(year, month)) }}">Đối soát trước khóa lương</a>
     </div>
     <div class="data-form">
-        {% if period_status == "Nháp" and has_payroll and period_calculated_at %}
+        {% if period_status == "Nháp" and not active_policy %}
+            <p>Cần phê duyệt chính sách lương có hiệu lực và tính lại đầy đủ trước khi duyệt hoặc khóa kỳ.</p>
+        {% elif period_status == "Nháp" and has_payroll and period_calculated_at %}
             <form method="post" class="salary-workflow-form">
                 <input type="hidden" name="action" value="approve">
                 <input type="hidden" name="month" value="{{ month }}">
@@ -47,6 +50,8 @@
             <p>Nguồn công, hồ sơ hoặc khoản lương đã thay đổi; cần tính lại trước khi phê duyệt.</p>
         {% elif period_status == "Nháp" %}
             <p>Hãy tính bảng lương trước khi gửi phê duyệt.</p>
+        {% elif period_status == "Đã duyệt" and not period_calculated_at %}
+            <p>Dữ liệu nguồn đã thay đổi. Hãy mở lại kỳ lương, tính lại và phê duyệt trước khi khóa.</p>
         {% elif period_status == "Đã duyệt" %}
             <form method="post" class="salary-workflow-form">
                 <input type="hidden" name="action" value="lock">
@@ -60,8 +65,10 @@
                 </div>
                 <button class="btn primary" type="submit">Khóa kỳ lương</button>
             </form>
-        {% else %}
+        {% elif period_status == "Đã khóa" %}
             <p>Kỳ lương đã khóa. Có thể xem và xuất phiếu lương.</p>
+        {% endif %}
+        {% if period_status in ("Đã khóa", "Đã duyệt") and has_permission("payroll.reopen") %}
             <form method="post"
                   class="salary-workflow-form"
                   onsubmit="return confirm('Mở lại kỳ lương sẽ cho phép chỉnh sửa và tính lại. Tiếp tục?')">
@@ -121,7 +128,7 @@
 <div class="panel">
     <div class="panel-head">
         <div>
-            <h2>Chính sách thuế và bảo hiểm có phiên bản</h2>
+            <h2 id="payroll-policy">Chính sách thuế và bảo hiểm có phiên bản</h2>
             {% if active_policy %}
                 <p>Đang áp dụng: <strong>{{ active_policy[1] }}</strong>, hiệu lực {{ active_policy[2] }}. Kỳ lương dùng chính sách có hiệu lực từ ngày đầu kỳ.</p>
             {% else %}
@@ -311,7 +318,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            {% for item in pay_items %}<tr>{% for value in item %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}<td>{% if admin and period_status == "Nháp" %}<form method="post"><input type="hidden" name="action" value="item_delete"><input type="hidden" name="MaKhoan" value="{{ item[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do xóa"><button class="action-link" type="submit">Xóa</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="10" class="empty">Chưa có khoản điều chỉnh riêng trong kỳ.</td></tr>{% endfor %}
+                            {% for item in pay_items %}<tr>{% for value in item[:-1] %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}<td>{% if admin and period_status == "Nháp" and item[-1] is none %}<form method="post"><input type="hidden" name="action" value="item_delete"><input type="hidden" name="MaKhoan" value="{{ item[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do xóa"><button class="action-link" type="submit">Xóa</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="10" class="empty">Chưa có khoản điều chỉnh riêng trong kỳ.</td></tr>{% endfor %}
                         </tbody>
                     </table>
                 </div>

@@ -57,7 +57,7 @@ Mỗi bậc thuế có `up_to` (VND/tháng) và `rate`; bậc cuối phải có 
 
 - Bản triển khai hiện có một chính sách toàn doanh nghiệp cho mỗi thời điểm hiệu lực; hồ sơ theo nhân viên cho phép thiết lập tình trạng cư trú, người phụ thuộc, tham gia bảo hiểm và căn cứ bảo hiểm riêng. Muốn tách chính sách theo nhóm hợp đồng/địa bàn cần thêm khóa nhóm vào chính sách và hồ sơ trước khi dùng nhiều nhóm.
 - Lương công tác được phân bổ theo ngày lịch, không theo lịch làm việc. Tiền tăng ca tính theo giờ đã được yêu cầu, duyệt và xác nhận; tổng giờ từ sự kiện chấm công lưu riêng để đối soát, không tự xem toàn bộ giờ làm là giờ tăng ca.
-- `overtime_factor` hiện là một hệ số cho toàn bộ giờ tăng ca. Dữ liệu nguồn chưa phân loại giờ ngày thường/ngày nghỉ/ngày lễ/ban đêm, nên không thể tự áp dụng đầy đủ nhiều mức tăng ca hoặc phụ cấp ban đêm. Không khóa kỳ nếu yêu cầu phân loại này bắt buộc.
+- Engine dùng `overtime_rates` để phân loại ngày thường, ngày nghỉ tuần, ngày lễ và giờ ban đêm. Kiểm tra lịch làm việc, lịch lễ và số giờ tăng ca đã xác nhận trước khi đối soát kết quả.
 - Không có chính sách hợp lệ hoặc hồ sơ nhân viên còn thiếu thì các cột thuế/bảo hiểm không được coi là kết quả tuân thủ. Dòng chưa có snapshot hiển thị “Chưa” và phiếu lương nêu rõ đang dùng công thức cũ.
 
 ## Nguồn quy định cần đối chiếu khi tạo phiên bản

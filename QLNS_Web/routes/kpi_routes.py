@@ -1,4 +1,4 @@
-﻿"""KPI setup, employee results, scoring and confirmed bonus handling."""
+"""KPI setup, employee results, scoring and confirmed bonus handling."""
 
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -6,9 +6,10 @@ import re
 
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 
+from database.reporting_history import department_at
 from database import db
 from services.common_service import has_permission
-from services.payroll.payroll_service import invalidate_period
+from services.payroll.payroll_service import invalidate_period, lock_draft_period
 from utils.decorators import login_required
 
 bp = Blueprint("kpi", __name__)
@@ -48,6 +49,107 @@ def _period_range(key):
         year = int(key)
         return "Nam", date(year, 1, 1), date(year, 12, 31)
     raise ValueError("Mã kỳ phải theo dạng YYYY-MM, YYYY-Q1 đến YYYY-Q4 hoặc YYYY.")
+
+
+def _save_evaluation(tx, evaluation_id, actor, *, confirm):
+    evaluation = tx.query(
+        """SELECT MaNV,DenNgay,LuongCoBan,TrangThai FROM KPI_Danhgia WITH (UPDLOCK,HOLDLOCK)
+           WHERE MaDanhGia=?""",
+        (evaluation_id,),
+    )[1]
+    if not evaluation:
+        raise ValueError("Không tìm thấy phiếu KPI.")
+    employee_id, period_end, salary, status = evaluation[0]
+    if status == "Đã xác nhận":
+        raise ValueError("Kỳ KPI này đã được xác nhận.")
+
+    details = tx.query(
+        "SELECT MaChiTiet,MucTieu,TrongSo,ThucTe,ChieuDanhGia FROM KPI_Chitiet WHERE MaDanhGia=?",
+        (evaluation_id,),
+    )[1]
+    if not details or any(item[3] is None for item in details):
+        raise ValueError("Cần nhập đủ kết quả thực tế trước khi chấm KPI.")
+
+    score_updates = []
+    total = Decimal("0")
+    for detail_id, target, weight, actual, direction in details:
+        target, actual = Decimal(str(target)), Decimal(str(actual))
+        if direction == "lower":
+            ratio = target / actual * 100 if actual else Decimal("120")
+        else:
+            ratio = actual / target * 100
+        ratio = min(Decimal("120"), ratio).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        score_updates.append((ratio, detail_id))
+        total += ratio * Decimal(str(weight)) / 100
+    total = min(Decimal("120"), total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    tx.execute_batches([("UPDATE KPI_Chitiet SET TyLe=? WHERE MaChiTiet=?", score_updates)])
+    if not confirm:
+        tx.execute(
+            "UPDATE KPI_Danhgia SET DiemTong=?,TrangThai=N'Đã chấm' WHERE MaDanhGia=?",
+            (total, evaluation_id),
+        )
+        return total, None, None
+
+    year, month = period_end.year, period_end.month
+    lock_draft_period(tx, year, month)
+    tier = tx.query(
+        """SELECT TOP 1 TenXepLoai,TyLeThuong FROM KPI_Thuong
+           WHERE TrangThai=1 AND TuDiem<=? AND (DenDiem IS NULL OR ?<DenDiem)
+           ORDER BY TuDiem DESC""",
+        (total, total),
+    )[1]
+    title, rate = tier[0] if tier else ("Không đạt", 0)
+    bonus = (Decimal(str(salary or 0)) * Decimal(str(rate)) / 100).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP
+    )
+    reason = f"KPI:{evaluation_id}"
+    previous_bonus = tx.scalar("SELECT SoTien FROM PayrollItem WHERE KPIReviewId=?", (evaluation_id,))
+    if previous_bonus is not None:
+        # Keep the amount already recorded by a partially completed legacy confirmation.
+        bonus = previous_bonus
+    elif bonus > 0:
+        tx.execute(
+            """INSERT INTO PayrollItem
+               (MaNV,Nam,Thang,Loai,Ten,SoTien,ChiuThue,CanCuBaoHiem,DuocTruThue,LyDo,KPIReviewId,NguoiTao)
+               VALUES(?,?,?,N'earning',?,?,1,0,0,?,?,?)""",
+            (employee_id, year, month, f"Thưởng KPI - {title}", bonus, reason, evaluation_id, actor),
+        )
+    if bonus > 0:
+        tx.execute(
+            """IF NOT EXISTS(SELECT 1 FROM NhatKyLuong WHERE MaNV=? AND Nam=? AND Thang=?
+                             AND HanhDong=N'Thêm thưởng KPI' AND LyDo=?)
+               INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien)
+               VALUES(?,?,?,N'Thêm thưởng KPI',?,?,?)""",
+            (employee_id, year, month, reason, employee_id, month, year, str(int(bonus)), reason, actor),
+        )
+        invalidate_period(tx, year, month, actor)
+    tx.execute(
+        """UPDATE KPI_Danhgia SET TrangThai=N'Đã xác nhận',DiemTong=?,TienThuong=?,
+           NguoiXacNhan=?,XacNhanLuc=SYSUTCDATETIME() WHERE MaDanhGia=?""",
+        (total, bonus, actor, evaluation_id),
+    )
+    return total, bonus, (year, month)
+
+
+def _revoke_evaluation(tx, evaluation_id, actor, reason):
+    rows = tx.query("""SELECT MaNV,DenNgay,TienThuong FROM KPI_Danhgia WITH (UPDLOCK,HOLDLOCK)
+        WHERE MaDanhGia=? AND TrangThai=N'Đã xác nhận'""", (evaluation_id,))[1]
+    if not rows:
+        raise ValueError("Chỉ có thể thu hồi phiếu KPI đã xác nhận.")
+    employee, period_end, bonus = rows[0]
+    year, month = period_end.year, period_end.month
+    lock_draft_period(tx, year, month)
+    if tx.scalar("SELECT 1 FROM PayrollItem WHERE KPIReviewId=? AND (Nam<>? OR Thang<>? OR MaNV<>?)",
+                 (evaluation_id, year, month, employee)):
+        raise ValueError("Khoản thưởng KPI thuộc hồ sơ hoặc kỳ khác. Cần đối soát trước khi thu hồi.")
+    tx.execute("DELETE FROM PayrollItem WHERE KPIReviewId=? AND Nam=? AND Thang=? AND MaNV=?",
+               (evaluation_id, year, month, employee))
+    tx.execute("""UPDATE KPI_Danhgia SET TrangThai=N'Đã chấm',TienThuong=NULL,
+        NguoiXacNhan=NULL,XacNhanLuc=NULL WHERE MaDanhGia=?""", (evaluation_id,))
+    tx.execute("""INSERT INTO NhatKyLuong(MaNV,Nam,Thang,HanhDong,GiaTriCu,LyDo,NguoiThucHien)
+        VALUES(?,?,?,N'Thu hồi thưởng KPI',?,?,?)""", (employee, year, month, str(bonus or 0), reason, actor))
+    invalidate_period(tx, year, month, actor)
 
 
 @bp.route("/kpi", methods=["GET", "POST"])
@@ -110,22 +212,54 @@ def dashboard():
                 employee = int(request.form.get("MaNV") or 0)
                 if start != period_start or end != period_end or bool(department) == bool(employee):
                     raise ValueError("Ngày bắt đầu/kết thúc phải khớp với mã kỳ; chọn đúng một phòng ban hoặc nhân viên.")
-                people = db.query("SELECT n.MaNV,n.MaPB,COALESCE((SELECT TOP 1 l.LuongCoBan FROM LichSuCongTac l WHERE l.MaNV=n.MaNV AND l.TuNgay<=? AND (l.DenNgay IS NULL OR l.DenNgay>=?) ORDER BY l.TuNgay DESC),n.LuongCoBan) FROM NhanVien n WHERE n.TrangThai=N'Đang làm' AND " + ("n.MaPB=?" if department else "n.MaNV=?"), (end, end, department or employee))[1]
-                count = 0
-                for manv, ma_pb, base_salary in people:
-                    cur = db.query("SELECT MaNV FROM KPI_Danhgia WHERE MaNV=? AND Ky=?", (manv, period_key))[1]
-                    if cur:
-                        continue
-                    metrics = db.query("SELECT MaKPI,TenChiTieu,MucTieu,TrongSo,ChieuDanhGia FROM KPI_Chitieu WHERE TrangThai=1 AND KyDanhGia=? AND NgayBatDau<=? AND NgayKetThuc>=? AND (MaNV=? OR (MaNV IS NULL AND MaPB=?)) ORDER BY MaKPI", (period_type, end, start, manv, ma_pb))[1]
-                    if not metrics:
-                        continue
-                    total_weight = sum((Decimal(str(item[3])) for item in metrics), Decimal("0"))
-                    if total_weight != Decimal("100"):
-                        raise ValueError(f"Tổng trọng số KPI của {manv} là {total_weight}%; cần đúng 100% trước khi gán.")
-                    result = db.query("INSERT INTO KPI_Danhgia(MaNV,Ky,TuNgay,DenNgay,LuongCoBan) OUTPUT INSERTED.MaDanhGia VALUES(?,?,?,?,?)", (manv, period_key, start, end, base_salary or 0))[1]
-                    evaluation_id = int(result[0][0])
-                    db.execute_batches([("INSERT INTO KPI_Chitiet(MaDanhGia,MaKPI,TenChiTieu,MucTieu,TrongSo,ChieuDanhGia) VALUES(?,?,?,?,?,?)", [(evaluation_id, item[0], item[1], item[2], item[3], item[4]) for item in metrics])])
-                    count += 1
+                with db.transaction() as tx:
+                    people = tx.query(
+                        """SELECT n.MaNV,n.MaPB,COALESCE((SELECT TOP 1 l.LuongCoBan
+                           FROM LichSuCongTac l WHERE l.MaNV=n.MaNV AND l.TuNgay<=?
+                           AND (l.DenNgay IS NULL OR l.DenNgay>=?) ORDER BY l.TuNgay DESC),n.LuongCoBan)
+                           FROM NhanVien n WHERE n.TrangThai=N'Đang làm' AND """
+                        + ("n.MaPB=?" if department else "n.MaNV=?") + " ORDER BY n.MaNV",
+                        (end, end, department or employee),
+                    )[1]
+                    count = 0
+                    for manv, ma_pb, base_salary in people:
+                        existing = tx.query(
+                            """SELECT e.MaDanhGia,e.TrangThai,
+                               CASE WHEN EXISTS(SELECT 1 FROM KPI_Chitiet d WHERE d.MaDanhGia=e.MaDanhGia)
+                               THEN 1 ELSE 0 END
+                               FROM KPI_Danhgia e WITH (UPDLOCK,HOLDLOCK) WHERE e.MaNV=? AND e.Ky=?""",
+                            (manv, period_key),
+                        )[1]
+                        if existing and (existing[0][1] != "Đang thực hiện" or existing[0][2]):
+                            continue
+                        metrics = tx.query(
+                            """SELECT MaKPI,TenChiTieu,MucTieu,TrongSo,ChieuDanhGia FROM KPI_Chitieu
+                               WHERE TrangThai=1 AND KyDanhGia=? AND NgayBatDau<=? AND NgayKetThuc>=?
+                               AND (MaNV=? OR (MaNV IS NULL AND MaPB=?)) ORDER BY MaKPI""",
+                            (period_type, end, start, manv, ma_pb),
+                        )[1]
+                        if not metrics:
+                            continue
+                        total_weight = sum((Decimal(str(item[3])) for item in metrics), Decimal("0"))
+                        if total_weight != Decimal("100"):
+                            raise ValueError(f"Tổng trọng số KPI của {manv} là {total_weight}%; cần đúng 100% trước khi gán.")
+                        if existing:
+                            evaluation_id = existing[0][0]
+                        else:
+                            evaluation_id = tx.scalar(
+                                """INSERT INTO KPI_Danhgia(MaNV,Ky,TuNgay,DenNgay,LuongCoBan)
+                                   OUTPUT INSERTED.MaDanhGia VALUES(?,?,?,?,?)""",
+                                (manv, period_key, start, end, base_salary or 0),
+                            )
+                        tx.execute_batches([
+                            (
+                                """INSERT INTO KPI_Chitiet
+                                   (MaDanhGia,MaKPI,TenChiTieu,MucTieu,TrongSo,ChieuDanhGia)
+                                   VALUES(?,?,?,?,?,?)""",
+                                [(evaluation_id, *item) for item in metrics],
+                            )
+                        ])
+                        count += 1
                 flash(f"Đã lập {count} phiếu đánh giá KPI.", "success" if count else "info")
 
             elif action == "actual":
@@ -139,7 +273,18 @@ def dashboard():
                 permitted = has_permission("kpi.update_results") or (has_permission("kpi.update_own") and int(manv) == own_id)
                 if not permitted or status == "Đã xác nhận":
                     return "Bạn không có quyền sửa kết quả này.", 403
-                db.execute("SET XACT_ABORT ON; BEGIN TRAN; UPDATE KPI_Chitiet SET ThucTe=?,GhiChu=?,TyLe=NULL WHERE MaChiTiet=? AND EXISTS(SELECT 1 FROM KPI_Danhgia WHERE MaDanhGia=? AND TrangThai<>?); IF @@ROWCOUNT<>1 THROW 51021,\x27Evaluation is confirmed or unavailable.\x27,1; UPDATE KPI_Danhgia SET TrangThai=?,DiemTong=NULL,YKienPhanHoi=NULL WHERE MaDanhGia=? AND TrangThai<>?; COMMIT", (actual, note, detail_id, evaluation_id, "Đã xác nhận", "Đang thực hiện", evaluation_id, "Đã xác nhận"))
+                with db.transaction() as tx:
+                    changed = tx.execute(
+                        """UPDATE KPI_Danhgia SET TrangThai=N'Đang thực hiện',DiemTong=NULL,YKienPhanHoi=NULL
+                           WHERE MaDanhGia=? AND TrangThai<>N'Đã xác nhận'""",
+                        (evaluation_id,),
+                    )
+                    if changed != 1:
+                        raise ValueError("Phiếu KPI đã được xác nhận hoặc không còn tồn tại.")
+                    tx.execute(
+                        "UPDATE KPI_Chitiet SET ThucTe=?,GhiChu=?,TyLe=NULL WHERE MaChiTiet=?",
+                        (actual, note, detail_id),
+                    )
                 flash("Đã cập nhật kết quả thực tế.", "success")
 
             elif action == "return":
@@ -152,47 +297,29 @@ def dashboard():
                 db.execute("SET XACT_ABORT ON; BEGIN TRAN; UPDATE KPI_Danhgia SET TrangThai=?,DiemTong=NULL,YKienPhanHoi=? WHERE MaDanhGia=? AND TrangThai<>?; IF @@ROWCOUNT<>1 THROW 51025,\x27Evaluation already confirmed or unavailable.\x27,1; UPDATE KPI_Chitiet SET TyLe=NULL WHERE MaDanhGia=?; COMMIT", ("Đang thực hiện", feedback, evaluation_id, "Đã xác nhận", evaluation_id))
                 flash("Đã trả KPI cho nhân viên cập nhật.", "success")
 
+            elif action == "revoke":
+                if not has_permission("kpi.confirm") or not has_permission("payroll.edit"):
+                    return "Bạn không có quyền thu hồi xác nhận KPI.", 403
+                evaluation_id = int(request.form.get("MaDanhGia", "0"))
+                reason = (request.form.get("LyDo") or "").strip()
+                if not reason or len(reason) > 500:
+                    raise ValueError("Nhập lý do thu hồi, tối đa 500 ký tự.")
+                with db.transaction() as tx:
+                    _revoke_evaluation(tx, evaluation_id, session["user"]["user"], reason)
+                flash("Đã thu hồi xác nhận KPI và cập nhật khoản thưởng kỳ nháp.", "success")
+
             elif action in ("score", "confirm"):
                 if action == "confirm" and not has_permission("kpi.confirm"):
                     return "Bạn không có quyền xác nhận KPI.", 403
                 if not has_permission("kpi.score"):
                     return "Bạn không có quyền chấm điểm KPI.", 403
                 evaluation_id = int(request.form.get("MaDanhGia", "0"))
-                evaluation = db.query("SELECT MaNV,Ky,DenNgay,LuongCoBan,TrangThai FROM KPI_Danhgia WHERE MaDanhGia=?", (evaluation_id,))[1]
-                details = db.query("SELECT MaChiTiet,MucTieu,TrongSo,ThucTe,ChieuDanhGia FROM KPI_Chitiet WHERE MaDanhGia=?", (evaluation_id,))[1]
-                if not evaluation or not details or any(item[3] is None for item in details):
-                    raise ValueError("Cần nhập đủ kết quả thực tế trước khi chấm KPI.")
-                if evaluation[0][4] == "Đã xác nhận":
-                    raise ValueError("Kỳ KPI này đã được xác nhận.")
-                score_updates = []
-                total = Decimal("0")
-                for detail_id, target, weight, actual, direction in details:
-                    target_value, actual_value = Decimal(str(target)), Decimal(str(actual))
-                    ratio = target_value / actual_value * 100 if direction == "lower" and actual_value > 0 else (Decimal("120") if direction == "lower" else actual_value / target_value * 100)
-                    ratio = min(Decimal("120"), ratio).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                    score_updates.append((ratio, detail_id))
-                    total += ratio * Decimal(str(weight)) / Decimal("100")
-                total = min(Decimal("120"), total).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                db.execute_batches([("UPDATE KPI_Chitiet SET TyLe=? WHERE MaChiTiet=?", score_updates)])
-                db.execute("UPDATE KPI_Danhgia SET DiemTong=?,TrangThai=N'Đã chấm' WHERE MaDanhGia=? AND TrangThai<>N'Đã xác nhận'", (total, evaluation_id))
-                if action == "confirm":
-                    salary = Decimal(str(evaluation[0][3] or 0))
-                    tier = db.query("SELECT TOP 1 TenXepLoai,TyLeThuong FROM KPI_Thuong WHERE TrangThai=1 AND TuDiem<=? AND (DenDiem IS NULL OR ?<DenDiem) ORDER BY TuDiem DESC", (total, total))[1]
-                    title, rate = tier[0] if tier else ("Không đạt", 0)
-                    bonus = (salary * Decimal(str(rate)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-                    period_key = evaluation[0][1]
-                    _, _, period_end = _period_range(period_key)
-                    year, month = period_end.year, period_end.month
-                    reason = f"KPI:{evaluation_id}"
-                    locked = db.query("SELECT TrangThai FROM LuongKy WHERE Nam=? AND Thang=?", (year, month))[1]
-                    if locked and locked[0][0] != "Nháp":
-                        raise ValueError("Không thể chuyển thưởng vào kỳ lương đã duyệt hoặc khóa.")
-                    if bonus > 0 and not db.query("SELECT MaKhoan FROM PayrollItem WHERE KPIReviewId=?", (evaluation_id,))[1]:
-                        db.execute("INSERT INTO PayrollItem(MaNV,Nam,Thang,Loai,Ten,SoTien,ChiuThue,CanCuBaoHiem,DuocTruThue,LyDo,KPIReviewId,NguoiTao) VALUES(?,?,?,N'earning',?, ?,1,0,0,?,?,?)", (evaluation[0][0], year, month, f"Thưởng KPI - {title}", bonus, reason, evaluation_id, session["user"]["user"]))
-                        db.execute("INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,N'Thêm thưởng KPI',?,?,?)", (evaluation[0][0], month, year, str(int(bonus)), reason, session["user"]["user"]))
-                        invalidate_period(db, year, month, session["user"]["user"])
-                    db.execute("UPDATE KPI_Danhgia SET TrangThai=N'Đã xác nhận',DiemTong=?,TienThuong=?,NguoiXacNhan=?,XacNhanLuc=SYSUTCDATETIME() WHERE MaDanhGia=? AND TrangThai<>N'Đã xác nhận'", (total, bonus, session["user"]["user"], evaluation_id))
-                    flash(f"Đã xác nhận KPI {total} điểm; thưởng {int(bonus):,} VNĐ được ghi vào lương {month:02d}/{year}.", "success")
+                actor = session["user"]["user"]
+                with db.transaction() as tx:
+                    total, bonus, period = _save_evaluation(tx, evaluation_id, actor, confirm=action == "confirm")
+                if period:
+                    year, month = period
+                    flash(f"Đã xác nhận KPI {total} điểm; thưởng {int(bonus):,} VNĐ vào kỳ {month:02d}/{year}.", "success")
                 else:
                     flash(f"Đã chấm KPI: {total} điểm.", "success")
             elif action == "policy":
@@ -237,12 +364,13 @@ def dashboard():
         "SELECT COUNT(*),AVG(e.DiemTong),SUM(CASE WHEN e.TrangThai=N'Đã xác nhận' THEN 1 ELSE 0 END),SUM(CASE WHEN e.TrangThai=N'Đã xác nhận' THEN ISNULL(e.TienThuong,0) ELSE 0 END) FROM KPI_Danhgia e WHERE YEAR(e.DenNgay)=? AND MONTH(e.DenNgay)=?" + scope,
         params,
     )[1]
+    kpi_department = department_at("e.MaNV", "e.DenNgay")
     leaderboard = db.query(
-        "SELECT TOP 10 n.HoTen,COALESCE(pb.TenPB,N'Chưa phân phòng'),e.DiemTong,e.TrangThai,e.TienThuong FROM KPI_Danhgia e JOIN NhanVien n ON n.MaNV=e.MaNV LEFT JOIN PhongBan pb ON pb.MaPB=n.MaPB WHERE YEAR(e.DenNgay)=? AND MONTH(e.DenNgay)=? AND e.DiemTong IS NOT NULL" + scope + " ORDER BY e.DiemTong DESC,e.MaDanhGia DESC",
+        f"SELECT TOP 10 n.HoTen,COALESCE(pb.TenPB,N'Chưa xác định phòng ban'),e.DiemTong,e.TrangThai,e.TienThuong FROM KPI_Danhgia e JOIN NhanVien n ON n.MaNV=e.MaNV {kpi_department} LEFT JOIN PhongBan pb ON pb.MaPB=historical_department.MaPB WHERE YEAR(e.DenNgay)=? AND MONTH(e.DenNgay)=? AND e.DiemTong IS NOT NULL" + scope + " ORDER BY e.DiemTong DESC,e.MaDanhGia DESC",
         params,
     )[1]
     department_report = db.query(
-        "SELECT COALESCE(pb.TenPB,N'Chưa phân phòng'),COUNT(*),AVG(e.DiemTong),SUM(CASE WHEN e.TrangThai=N'Đã xác nhận' THEN ISNULL(e.TienThuong,0) ELSE 0 END) FROM KPI_Danhgia e JOIN NhanVien n ON n.MaNV=e.MaNV LEFT JOIN PhongBan pb ON pb.MaPB=n.MaPB WHERE YEAR(e.DenNgay)=? AND MONTH(e.DenNgay)=? AND e.DiemTong IS NOT NULL GROUP BY pb.TenPB ORDER BY AVG(e.DiemTong) DESC",
+        f"SELECT COALESCE(pb.TenPB,N'Chưa xác định phòng ban'),COUNT(*),AVG(e.DiemTong),SUM(CASE WHEN e.TrangThai=N'Đã xác nhận' THEN ISNULL(e.TienThuong,0) ELSE 0 END) FROM KPI_Danhgia e JOIN NhanVien n ON n.MaNV=e.MaNV {kpi_department} LEFT JOIN PhongBan pb ON pb.MaPB=historical_department.MaPB WHERE YEAR(e.DenNgay)=? AND MONTH(e.DenNgay)=? AND e.DiemTong IS NOT NULL GROUP BY historical_department.MaPB,pb.TenPB ORDER BY AVG(e.DiemTong) DESC",
         (report_year, report_month),
     )[1] if can_view_all else []
     bonus_scope = "" if can_view_all else " AND p.MaNV=?"

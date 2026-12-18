@@ -1,9 +1,11 @@
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from PIL import Image, ImageOps, UnidentifiedImageError
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from utils.app_catalog import MODULES
 from contracts import sync_contract_statuses
 from database import db
+from database.reporting_history import WRITE_JOB_HISTORY
+from services.attendance.attendance_service import today_vietnam
 from utils.permissions import module_permission
 from database.schema_setup import assign_codes
 from utils.decorators import login_required
@@ -13,7 +15,8 @@ import re
 import secrets
 from services import audit_service as sensitive_audit
 from services.common_service import _EMAIL_RE, _safe_error, admin, has_permission, is_manager
-from services.employee_service import _audit_profile_value, _matches_employee_code
+from services.employee_service import _audit_profile_value
+from services.module_listing import PAGE_SIZE, audit_contract_ids, list_module_rows
 from services import employee_service as employee_profiles
 
 bp = Blueprint('departments', __name__)
@@ -72,7 +75,8 @@ def module(key):
     if not view_permission or not has_permission(view_permission):
         return "Bạn không có quyền xem dữ liệu này.", 403
     if key == "hopdong":
-        sync_contract_statuses()
+        contract_today = today_vietnam()
+        sync_contract_statuses(today=contract_today)
     m = MODULES[key]
     edit_id = request.args.get("edit")
     if edit_id and not re.fullmatch(r"[0-9]{1,9}", edit_id):
@@ -151,6 +155,8 @@ def module(key):
                         photo_changed = True
                         continue
                     value = request.form.get(col, "").strip()
+                    if key == "nhanvien" and col == "TrangThai" and value not in ("Đang làm", "Đã nghỉ việc"):
+                        raise ValueError("Trạng thái nhân viên không hợp lệ.")
                     if typ in ("unit", "department", "department_parent", "jobposition") and value:
                         try:
                             value = str(int(value))
@@ -286,18 +292,6 @@ def module(key):
                         "INSERT INTO NhatKyHoSoNhanVien(MaNV,HanhDong,TruongDuLieu,NguoiThucHien) VALUES(?,N'tao',N'*',?)",
                         (created_id, session["user"]["user"]),
                     )
-                    db.execute(
-                        "INSERT INTO LichSuCongTac(MaNV,TuNgay,MaPB,MaCV,MaViTri,MaQuanLy,LuongCoBan,NguoiCapNhat,LyDo) VALUES(?,?,?,?,?,NULL,?,?,N'Tạo hồ sơ nhân viên')",
-                        (
-                            created_id,
-                            date.today(),
-                            dict(zip(cols, vals)).get("MaPB"),
-                            dict(zip(cols, vals)).get("MaCV"),
-                            dict(zip(cols, vals)).get("MaViTri"),
-                            dict(zip(cols, vals)).get("LuongCoBan") or 0,
-                            session["user"]["user"],
-                        ),
-                    )
                 else:
                     db.execute(
                         f"INSERT INTO {m['table']} ({','.join(cols)}) VALUES ({','.join(['?'] * len(cols))})",
@@ -319,10 +313,12 @@ def module(key):
                     audit_fields = [field for field in m["fields"] if field[2] != "image"]
                     audit_columns = [field[0] for field in audit_fields]
                     old_profile_rows = db.query(
-                        f"SELECT {','.join(audit_columns)} FROM NhanVien WHERE MaNV=?",
+                        f"SELECT {','.join(audit_columns)},NgayNghiViec FROM NhanVien WHERE MaNV=?",
                         (employee_id,),
                     )[1]
-                    old_profile = dict(zip(audit_columns, old_profile_rows[0]))
+                    if not old_profile_rows:
+                        raise ValueError("Không tìm thấy hồ sơ nhân viên.")
+                    old_profile = dict(zip([*audit_columns, "NgayNghiViec"], old_profile_rows[0]))
                     submitted_profile = dict(zip((field[0] for field in write_fields), vals))
                     changed_profile_fields = [
                         field[0]
@@ -350,18 +346,33 @@ def module(key):
                         {field: submitted[field] for field in tracked if field in submitted}
                     )
                     changed = any(
-                        str(current_values[field] or "") != str(new_values[field] or "")
+                        _audit_profile_value(current_values[field], "number")
+                        != _audit_profile_value(new_values[field], "number")
                         for field in tracked
                     )
-                    update_sql = f"UPDATE NhanVien SET {sets} WHERE MaNV=?;"
-                    update_params = vals + [employee_id]
+                    update_sql = (
+                        f"UPDATE NhanVien SET {sets} WHERE MaNV=? AND TrangThai=? "
+                        "AND ISNULL(MaPB,0)=ISNULL(CAST(? AS int),0) "
+                        "AND ISNULL(NgayVaoLam,CONVERT(date,'00010101',112))="
+                        "ISNULL(CAST(? AS date),CONVERT(date,'00010101',112)) "
+                        "AND ISNULL(NgayNghiViec,CONVERT(date,'00010101',112))="
+                        "ISNULL(CAST(? AS date),CONVERT(date,'00010101',112)); "
+                        "IF @@ROWCOUNT<>1 THROW 51050,N'Hồ sơ đã thay đổi. Hãy tải lại trang.',1;"
+                    )
+                    update_params = vals + [employee_id, old_profile["TrangThai"], current_values["MaPB"],
+                                            old_profile["NgayVaoLam"], old_profile["NgayNghiViec"]]
+                    employment_sql, employment_params = employee_profiles.employment_change(
+                        employee_id, old_profile, submitted_profile, request.form.get("NgayHieuLuc", ""),
+                        request.form.get("NgayNghiViecHieuLuc", "").strip(), today_vietnam(),
+                    )
+                    update_sql += employment_sql
+                    update_params += employment_params
                     deactivating = (
                         old_profile.get("TrangThai") == "Đang làm"
                         and submitted_profile.get("TrangThai") == "Đã nghỉ việc"
                     )
                     if deactivating:
                         update_sql += (
-                            " UPDATE NhanVien SET NgayNghiViec=CAST(GETDATE() AS DATE) WHERE MaNV=?;"
                             " INSERT INTO NhatKyChamCong(MaNV,Nguon,ThaoTac,KetQua,NguoiThucHien,ChiTiet) "
                             "SELECT MaNV,N'system',N'employee_deactivated_face_delete',N'deleted',?,N'Biometric template removed after employee deactivation' "
                             "FROM NhanVienKhuonMat WHERE MaNV=?;"
@@ -371,7 +382,6 @@ def module(key):
                         )
                         update_params.extend(
                             [
-                                employee_id,
                                 session["user"]["user"],
                                 employee_id,
                                 employee_id,
@@ -379,17 +389,11 @@ def module(key):
                                 employee_id,
                             ]
                         )
-                    reactivating = (
-                        old_profile.get("TrangThai") == "Đã nghỉ việc"
-                        and submitted_profile.get("TrangThai") == "Đang làm"
-                    )
-                    if reactivating:
-                        update_sql += " UPDATE NhanVien SET NgayNghiViec=NULL WHERE MaNV=?;"
-                        update_params.append(employee_id)
                     if photo_changed:
                         update_sql += " DELETE FROM NhanVienKhuonMat WHERE MaNV=?;"
                         update_params.append(employee_id)
                     update_sql += audit_sql
+                    history_params = []
                     if changed:
                         try:
                             effective = datetime.strptime(
@@ -397,44 +401,19 @@ def module(key):
                             ).date()
                         except ValueError:
                             raise ValueError("Ngày hiệu lực phải hợp lệ.")
-                        current_start = db.scalar(
-                            "SELECT MAX(TuNgay) FROM LichSuCongTac WHERE MaNV=? AND DenNgay IS NULL",
-                            (employee_id,),
-                        )
-                        if current_start and effective < current_start:
-                            raise ValueError("Ngày hiệu lực không được trước mốc lịch sử hiện tại.")
-                        snapshot = [new_values[field] for field in tracked]
                         reason = (
                             request.form.get("LyDoDieuChinh", "").strip()[:500]
                             or "Cập nhật hồ sơ công tác"
                         )
-                        if current_start and effective == current_start:
-                            history_sql = "UPDATE LichSuCongTac SET MaPB=?,MaCV=?,MaViTri=?,LuongCoBan=?,MaQuanLy=?,NguoiCapNhat=?,LyDo=? WHERE MaNV=? AND DenNgay IS NULL;"
-                            history_params = snapshot + [
-                                session["user"]["user"],
-                                reason,
-                                employee_id,
-                            ]
-                        else:
-                            history_sql = "UPDATE LichSuCongTac SET DenNgay=DATEADD(day,-1,?) WHERE MaNV=? AND DenNgay IS NULL; INSERT INTO LichSuCongTac(MaNV,TuNgay,MaPB,MaCV,MaViTri,MaQuanLy,LuongCoBan,NguoiCapNhat,LyDo) VALUES(?,?,?,?,?,?,?,?,?);"
-                            history_params = (
-                                [effective, employee_id, employee_id, effective]
-                                + snapshot
-                                + [session["user"]["user"], reason]
-                            )
-                        db.execute(
-                            "SET XACT_ABORT ON; BEGIN TRAN; "
-                            + history_sql
-                            + " "
-                            + update_sql
-                            + " COMMIT;",
-                            history_params + update_params + audit_params,
+                        update_sql += (
+                            " DECLARE @employee int=?, @effective date=?, @actor nvarchar(50)=?, @reason nvarchar(500)=?;"
+                            + WRITE_JOB_HISTORY
                         )
-                    else:
-                        db.execute(
-                            "SET XACT_ABORT ON; BEGIN TRAN; " + update_sql + " COMMIT;",
-                            update_params + audit_params,
-                        )
+                        history_params = [employee_id, effective, session["user"]["user"], reason]
+                    db.execute(
+                        "SET XACT_ABORT ON; BEGIN TRAN; " + update_sql + " COMMIT;",
+                        update_params + audit_params + history_params,
+                    )
                 elif sets:
                     db.execute(
                         f"UPDATE {m['table']} SET {sets} WHERE {m['pk']}=?",
@@ -453,41 +432,31 @@ def module(key):
         except Exception as e:
             flash(friendly_delete_error(e) if action == "delete" else _safe_error(e), "error")
     edit = None
+    employee_exit_date = None
     if edit_id:
         edit = db.query(
             f"SELECT {','.join('CASE WHEN AnhHoSo IS NULL THEN 0 ELSE 1 END AS AnhHoSo' if f[0] == 'AnhHoSo' else f[0] for f in m['fields'])} FROM {m['table']} WHERE {m['pk']}=?",
             (edit_id,),
         )[1]
         edit = dict(zip([f[0] for f in m["fields"]], edit[0])) if edit else None
+        if key == "nhanvien" and edit and edit["TrangThai"] == "Đã nghỉ việc":
+            employee_exit_date = db.scalar("SELECT NgayNghiViec FROM NhanVien WHERE MaNV=?", (edit_id,))
+    page = request.args.get("page", 1, type=int)
+    page = max(1, min(page, 1_000_000))
+    search = request.args.get("q", "").strip()
+    if len(search) > 4000:
+        return "Từ khóa tìm kiếm quá dài.", 400
+    has_next_page = False
     try:
-        cols, rows = db.query(m["sql"])
-        if key == "nhanvien" and is_manager():
-            own_id = int(session.get("user", {}).get("manv") or 0)
-            team_ids = {
-                row[0]
-                for row in db.query("SELECT MaNV FROM QuanLyTrucTiep WHERE MaQuanLy=?", (own_id,))[
-                    1
-                ]
-            }
-            if own_id:
-                team_ids.add(own_id)
-            rows = [row for row in rows if row and row[0] in team_ids]
+        team_id = int(session["user"].get("manv") or 0) if key == "nhanvien" and is_manager() else None
+        cols, rows = list_module_rows(key, search, page=page, team_id=team_id)
+        has_next_page = len(rows) > PAGE_SIZE
+        rows = rows[:PAGE_SIZE]
+        if team_id is not None:
             hidden_columns = {"Email", "SĐT", "CCCD", "Lương CB"}
             visible = [index for index, col in enumerate(cols) if col not in hidden_columns]
             cols = [cols[index] for index in visible]
             rows = [[row[index] for index in visible] for row in rows]
-        search = request.args.get("q", "").strip()
-        if search:
-            if key == "nhanvien":
-                q_ = search.casefold()
-                rows = [r for r in rows if _matches_employee_code(r, q_)]
-            else:
-                rows = [
-                    r
-                    for r in rows
-                    if search.casefold()
-                    in " ".join("" if x is None else str(x) for x in r).casefold()
-                ]
     except Exception as e:
         cols, rows = [], []
         flash(_safe_error(e, "Không tải được dữ liệu. Vui lòng thử lại."), "error")
@@ -501,15 +470,7 @@ def module(key):
                 sensitive_audit.record(employee_id, data_type, "view", actor)
     elif has_permission("contracts.view") and key == "hopdong" and rows:
         contract_ids = [int(row[0]) for row in rows if row and row[0] is not None]
-        if contract_ids:
-            placeholders = ",".join("?" for _ in contract_ids)
-            employee_ids = [
-                row[0]
-                for row in db.query(
-                    f"SELECT MaNV FROM HopDong WHERE MaHD IN ({placeholders})", contract_ids
-                )[1]
-            ]
-            sensitive_audit.record_many(employee_ids, "HopDong", "list", session["user"]["user"])
+        sensitive_audit.record_many(audit_contract_ids(contract_ids), "HopDong", "list", session["user"]["user"])
     options = {}
     if key == "nhanvien":
         try:
@@ -569,7 +530,8 @@ def module(key):
             flash(_safe_error(e, "Không tải được tệp hợp đồng đã lưu."), "error")
         try:
             contract_expiry_alerts = db.query(
-                "SELECT h.MaHD,n.HoTen,h.LoaiHD,h.NgayKetThuc,DATEDIFF(day,CAST(GETDATE() AS DATE),h.NgayKetThuc) AS SoNgay FROM HopDong h JOIN NhanVien n ON n.MaNV=h.MaNV WHERE h.TrangThai IN (N'Còn hiệu lực',N'Đã ký') AND h.NgayBatDau<=CAST(GETDATE() AS DATE) AND h.NgayKetThuc>=CAST(GETDATE() AS DATE) AND h.NgayKetThuc<=DATEADD(day,90,CAST(GETDATE() AS DATE)) ORDER BY h.NgayKetThuc"
+                "SELECT h.MaHD,n.HoTen,h.LoaiHD,h.NgayKetThuc,DATEDIFF(day,?,h.NgayKetThuc) AS SoNgay FROM HopDong h JOIN NhanVien n ON n.MaNV=h.MaNV WHERE h.TrangThai IN (N'Còn hiệu lực',N'Đã ký') AND h.NgayBatDau<=? AND h.NgayKetThuc BETWEEN ? AND ? ORDER BY h.NgayKetThuc",
+                (contract_today, contract_today, contract_today, contract_today + timedelta(days=90)),
             )[1]
         except Exception as e:
             flash(_safe_error(e, "Không tải được cảnh báo hết hạn hợp đồng."), "error")
@@ -585,11 +547,13 @@ def module(key):
         admin=admin(),
         can_manage=can_manage,
         can_export=can_export,
+        page=page, page_size=PAGE_SIZE, has_next_page=has_next_page, search=search,
         contract_templates=contract_templates,
         contract_documents=contract_documents,
         contract_expiry_alerts=contract_expiry_alerts,
         employee_source_key=employee_source_key,
-        today=date.today().isoformat(),
+        today=today_vietnam().isoformat(),
+        employee_exit_date=employee_exit_date,
     )
 
 

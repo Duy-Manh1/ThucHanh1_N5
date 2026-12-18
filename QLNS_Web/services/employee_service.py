@@ -2,6 +2,7 @@
 
 import re
 import os
+from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from cryptography.fernet import Fernet
@@ -56,7 +57,7 @@ def find_source_employee(source_type, source_key):
     return int(rows[0][0]) if rows else None
 
 
-def create_employee(source_type, source_key, values, actor):
+def create_employee(source_type, source_key, values, actor, *, database=db):
     """Create a profile once per source key; retries return the same MaNV."""
     _validate_source(source_type, source_key, actor)
     if not isinstance(values, dict) or any(key not in PROFILE_COLUMNS for key in values):
@@ -69,7 +70,8 @@ def create_employee(source_type, source_key, values, actor):
     placeholders = ",".join("?" for _ in columns)
     sql = (
         "SET XACT_ABORT ON; SET NOCOUNT ON; "
-        "DECLARE @MaNV INT, @Result NVARCHAR(20)=N'ok', @Created TABLE(MaNV INT); "
+        "DECLARE @MaNV INT, @Result NVARCHAR(20)=N'ok'; "
+        "DECLARE @Created TABLE(MaNV INT); "
         "BEGIN TRY BEGIN TRANSACTION; "
         "SELECT @MaNV=MaNV FROM dbo.NhanVienNguon WITH (UPDLOCK,HOLDLOCK) "
         "WHERE LoaiNguon=? AND MaNguonNgoai=?; "
@@ -84,6 +86,11 @@ def create_employee(source_type, source_key, values, actor):
         f"INSERT INTO dbo.NhanVien({insert_columns}) "
         f"OUTPUT INSERTED.MaNV INTO @Created(MaNV) VALUES({placeholders}); "
         "SELECT @MaNV=MaNV FROM @Created; "
+        "INSERT INTO DotLamViec(MaNV,TuNgay) SELECT MaNV,NgayVaoLam FROM NhanVien "
+        "WHERE MaNV=@MaNV AND NgayVaoLam IS NOT NULL AND TrangThai=N'Đang làm'; "
+        "INSERT INTO LichSuCongTac(MaNV,TuNgay,MaPB,MaCV,MaViTri,LuongCoBan,NguoiCapNhat,LyDo) "
+        "SELECT MaNV,COALESCE(NgayVaoLam,CONVERT(date,DATEADD(hour,7,SYSUTCDATETIME()))),"
+        "MaPB,MaCV,MaViTri,LuongCoBan,?,N'Tạo hồ sơ nhân viên' FROM NhanVien WHERE MaNV=@MaNV; "
         "INSERT INTO dbo.NhanVienNguon(LoaiNguon,MaNguonNgoai,MaNV,NguoiTao) "
         "VALUES(?,?,@MaNV,?); END; "
         "IF @Result<>N'ok' BEGIN ROLLBACK TRANSACTION; "
@@ -100,11 +107,12 @@ def create_employee(source_type, source_key, values, actor):
         re.sub(r"\D", "", values["CCCD"]) if values.get("CCCD") else None,
         re.sub(r"\D", "", values["CCCD"]) if values.get("CCCD") else None,
         *(values[column] for column in columns),
+        actor,
         source_type,
         source_key,
         actor,
     )
-    rows = db.query(sql, params)[1]
+    rows = database.query(sql, params)[1]
     if not rows or rows[0][0] == "duplicate_email":
         raise ValueError("Email này đã được hồ sơ nhân viên khác sử dụng.")
     if rows[0][0] == "duplicate_cccd":
@@ -120,6 +128,57 @@ def _employee_header(manv):
         "SELECT MaNV,HoTen,ISNULL(MaNVHT,CAST(MaNV AS NVARCHAR(10))) FROM NhanVien WHERE MaNV=?",
         (manv,),
     )[1]
+
+
+def employment_change(employee_id, old, submitted, effective, exit_input, today):
+    """Return the employment history writes to run inside the profile update."""
+    before = old["TrangThai"]
+    status = submitted.get("TrangThai", before)
+    previous_start = old["NgayVaoLam"]
+    previous_exit = old["NgayNghiViec"]
+    start = submitted.get("NgayVaoLam", previous_start)
+    if isinstance(start, str):
+        start = date.fromisoformat(start)
+
+    if before == "Đã nghỉ việc" and status == "Đang làm":
+        hired = date.fromisoformat(effective) if effective else None
+        if not hired or hired > today or (previous_exit and hired < previous_exit):
+            raise ValueError("Ngày tuyển lại phải từ ngày nghỉ việc đến hôm nay.")
+        return """
+            IF EXISTS(SELECT 1 FROM DotLamViec WHERE MaNV=? AND (DenNgay IS NULL OR DenNgay>?))
+                THROW 51051,N'Ngày tuyển lại trùng với một đợt làm việc đã lưu.',1;
+            INSERT INTO DotLamViec(MaNV,TuNgay) VALUES(?,?);
+            UPDATE NhanVien SET NgayVaoLam=?,NgayNghiViec=NULL WHERE MaNV=?;
+        """, [employee_id, hired, employee_id, hired, hired, employee_id]
+
+    if status == "Đã nghỉ việc" and (
+        before == "Đang làm" or (exit_input and exit_input != str(previous_exit or ""))
+    ):
+        if not exit_input:
+            raise ValueError("Hãy nhập ngày nghỉ việc có hiệu lực.")
+        ended = date.fromisoformat(exit_input)
+        if start is None or ended <= start or ended > today:
+            raise ValueError("Ngày nghỉ việc phải sau ngày bắt đầu đợt làm việc và không sau hôm nay.")
+        return """
+            IF EXISTS(SELECT 1 FROM DotLamViec WHERE MaNV=? AND TuNgay<? AND DenNgay>?)
+                THROW 51052,N'Ngày bắt đầu trùng với đợt làm việc trước.',1;
+            UPDATE DotLamViec SET TuNgay=?,DenNgay=?
+                WHERE MaNV=? AND (DenNgay IS NULL OR TuNgay=?);
+            IF @@ROWCOUNT=0 INSERT INTO DotLamViec(MaNV,TuNgay,DenNgay) VALUES(?,?,?);
+            UPDATE NhanVien SET NgayNghiViec=? WHERE MaNV=?;
+        """, [employee_id, previous_start or start, start, start, ended, employee_id,
+              previous_start, employee_id, start, ended, ended, employee_id]
+
+    if start == previous_start:
+        return "", []
+    if status != "Đang làm" or start is None:
+        raise ValueError("Hãy giữ ngày bắt đầu đã lưu hoặc cập nhật cùng ngày nghỉ việc.")
+    return """
+        IF EXISTS(SELECT 1 FROM DotLamViec WHERE MaNV=? AND DenNgay>?)
+            THROW 51052,N'Ngày bắt đầu trùng với đợt làm việc trước.',1;
+        UPDATE DotLamViec SET TuNgay=? WHERE MaNV=? AND DenNgay IS NULL;
+        IF @@ROWCOUNT=0 INSERT INTO DotLamViec(MaNV,TuNgay) VALUES(?,?);
+    """, [employee_id, start, start, employee_id, employee_id, start]
 
 def _matches_employee_code(row, search):
     if not row or len(row) < 2:
