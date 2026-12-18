@@ -2,7 +2,7 @@
 
 ## Overview
 
-Formalize the existing `NhanVien` table as the one employee master, preserving `MaNV` and all current SQL Server relationships. Add a shared, idempotent provisioning/linking boundary for future modules and retain profiles after offboarding. Recruitment, onboarding, KPI, training, and asset workflows remain out of scope because those modules do not exist yet.
+Formalize the existing `NhanVien` table as the central employee master, preserving `MaNV` and all existing SQL Server relationships. The system supports nine core modules: Account and Access Management, Department Management, Employee Management, Contract Management, Attendance Management with Facial Recognition, Leave Management, Payroll Management, KPI and Performance Rewards, and Statistics and Reporting. Employee profiles are shared across these modules and retained after offboarding. Recruitment, onboarding, training, and asset management remain outside the current project scope.
 
 ## Architecture Decisions
 
