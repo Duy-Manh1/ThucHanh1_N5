@@ -20,6 +20,4 @@ Codex chạy bộ kiểm thử tại [cf556b5](https://github.com/Duy-Manh1/Thuc
 | test_excel_keeps_report_rates_numeric_and_carries_department | Kiểm tra tỷ lệ trong Excel có kiểu số và có thông tin phòng ban. |
 | test_overnight_shift_waits_for_its_end_and_missing_checkout_counts | Kiểm tra ca qua đêm và trường hợp thiếu giờ ra. |
 
-Kết quả này chưa xác nhận chạy toàn bộ hệ thống với SQL Server, camera nhận diện khuôn mặt hay API bên ngoài trên máy nhóm.
 
-**Ảnh cần bổ sung** · Chụp câu hỏi đánh giá lại GitHub và câu trả lời nêu lỗi hoặc kết quả. Lưu 01-prompt.png và 02-ket-qua.png. Nếu chạy lại trên máy nhóm, lưu riêng ảnh terminal có lệnh và kết quả với tên 03-test-nhom.png.
