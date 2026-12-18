@@ -2,7 +2,7 @@
 
 ## Phạm vi
 
-Hồ sơ nhân viên chuẩn là nguồn dữ liệu nhân sự dùng chung cho tám phân hệ. Mã NhanVien.MaNV là khóa nội bộ chính; mã hiển thị NhanVien.MaNVHT chỉ để trình bày. Hồ sơ này bao gồm CRUD, tìm kiếm/lọc, ảnh, lịch sử công tác, tài liệu điện tử và trường tùy chỉnh.
+Hồ sơ nhân viên chuẩn là nguồn dữ liệu nhân sự dùng chung cho chín phân hệ. Mã NhanVien.MaNV là khóa nội bộ chính; mã hiển thị NhanVien.MaNVHT chỉ để trình bày. Hồ sơ này bao gồm CRUD, tìm kiếm/lọc, ảnh, lịch sử công tác, tài liệu điện tử và trường tùy chỉnh.
 
 ## Quy tắc dữ liệu
 
@@ -21,4 +21,4 @@ Hồ sơ nhân viên chuẩn là nguồn dữ liệu nhân sự dùng chung cho 
 
 ## Khởi tạo database
 
-setup_db.py tạo các bảng nền cho tám phân hệ rồi gọi ensure_schema() để thêm schema nghiệp vụ cần thiết. Không dùng trình khởi tạo này thay cho migration production. Chỉ xác minh trên database thử nghiệm có thể khôi phục.
+setup_db.py tạo các bảng nền cho chín phân hệ rồi gọi ensure_schema() để thêm schema nghiệp vụ cần thiết. Không dùng trình khởi tạo này thay cho migration production. Chỉ xác minh trên database thử nghiệm có thể khôi phục.
