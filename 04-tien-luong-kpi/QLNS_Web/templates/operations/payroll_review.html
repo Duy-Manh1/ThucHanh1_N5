@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Đối soát trước khóa lương{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Đối soát trước khóa lương</h1><p>{{ first.strftime('%m/%Y') }} · {{ status or 'Nháp' }}</p></div>
+<div class="heading-actions"><a class="btn secondary" href="{{ url_for('operations.attendance_shifts', period=first.strftime('%Y-%m')) }}">Chấm công theo ca</a><a class="btn secondary" href="{{ url_for('payroll.luong', year=first.year, month=first.month) }}">Mở bảng lương</a></div></div>
+<form class="filter-form" method="get"><label>Tháng đối soát <input type="month" name="period" value="{{ first.strftime('%Y-%m') }}" required></label><button class="btn primary">Áp dụng</button></form>
+<section class="panel"><div class="panel-head"><div><h2>Chính sách lương</h2><p>{{ policy or 'Chưa có chính sách đã duyệt có hiệu lực cho kỳ này.' }}</p></div><a class="btn secondary" href="{{ url_for('payroll.luong', year=first.year, month=first.month, _anchor='payroll-policy') }}">Mở chính sách</a></div></section>
+{% for label, records, kind in [('Thiếu lượt chấm', punches, 'punch'), ('Phép chờ xử lý', leave, 'leave'), ('Nhân viên nghỉ trong kỳ', exits, 'exit')] %}
+<section class="panel"><div class="panel-head"><h2>{{ label }} · {{ records|length }}</h2></div>
+<div class="table-wrap"><table><thead><tr><th>Nhân viên</th><th>Ngày</th><th>Việc cần xem</th><th>Hồ sơ</th></tr></thead><tbody>
+{% for record in records %}{% set key, name, day, detail = record[:4] %}<tr><td>{{ name }}</td><td>{{ day.strftime('%d/%m/%Y') }}</td><td>{{ detail }}</td><td>
+{% if kind == 'punch' and record[4] %}<a href="{{ url_for('operations.attendance_shifts', period=first.strftime('%Y-%m'), _anchor='shift-' ~ record[4]) }}">Mở ca</a>
+{% elif kind == 'punch' %}<a href="{{ url_for('attendance.chamcong', date=day.isoformat(), employee=key, _anchor='daily-attendance') }}">Mở chấm công</a>
+{% elif kind == 'leave' %}<a href="{{ url_for('leave.nghiphep', _anchor='leave-' ~ key) }}">Mở đơn nghỉ #{{ key }}</a>
+{% else %}<a href="{{ url_for('operations.checklist', employee=key) }}">Mở checklist nghỉ việc</a>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4">Không có mục cần xem.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endfor %}
+<section class="panel"><div class="panel-head"><div><h2>Khoản điều chỉnh</h2><p>Xác nhận từng khoản trước khi khóa kỳ.</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>Nhân viên</th><th>Khoản</th><th>Số tiền</th><th>Xác nhận</th></tr></thead><tbody>
+{% for key, name, label, amount, reviewer in items %}<tr><td>{{ name }}</td><td>{{ label }}</td><td>{{ '{:,.0f}'.format(amount) }} đ</td><td>
+{% if reviewer %}{{ reviewer }}{% elif has_permission('payroll.approve') and status != 'Đã khóa' %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="period" value="{{ first.strftime('%Y-%m') }}"><button class="btn secondary" name="item" value="{{ key }}">Xác nhận</button></form>{% else %}Chưa xác nhận{% endif %}
+</td></tr>{% else %}<tr><td colspan="4">Kỳ này không có khoản điều chỉnh.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}
