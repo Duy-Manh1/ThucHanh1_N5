@@ -12,7 +12,7 @@ Không chạy `setup_db.py` hoặc `migrate_db.py` trên database đang có dữ
 ## Kiểm soát đã thấy trong mã nguồn
 
 - `app.py` kiểm tra phiên bản schema đã hoàn tất trước khi phục vụ request; migration được thực hiện riêng bằng `migrate_db.py`, không tự sửa schema trong request web.
-- `app.py` có CSRF middleware cho POST/PUT/PATCH/DELETE; `static/app.js` bổ sung token cho form POST và fetch; API khuôn mặt dùng cơ chế token riêng.
+- `app.py` có CSRF middleware cho POST/PUT/PATCH/DELETE; `static/js/main.js` bổ sung token cho form POST và fetch; API khuôn mặt dùng cơ chế token riêng.
 - `permissions.py` định nghĩa sáu vai trò: `QuanTri`, `QuanTriHeThong`, `HR`, `KeToan`, `QuanLy`, `NhanVien`. Các route nghiệp vụ gọi kiểm tra quyền phía máy chủ; quyền chi tiết vẫn cần xác minh động bằng ma trận endpoint.
 - `SecurityVersion` được kiểm tra lại từ database trên request đã đăng nhập, giúp thu hồi phiên khi tài khoản/role thay đổi hoặc nhân viên nghỉ việc.
 - Mật khẩu được hash; truy vấn SQL chủ yếu truyền tham số qua PyODBC.
