@@ -1,0 +1,195 @@
+# Danh sách phân công ngày 15/12/2026
+
+Trích tên tệp từ các gói trong QLNS_Web_3_chia_5_nguoi.zip. Danh sách phản ánh kế hoạch phân công, không xác nhận tác giả từng tệp.
+
+## 01-nen-tang-tai-khoan.zip (78 tệp)
+
+- `QLNS_Web/.dockerignore`
+- `QLNS_Web/.env.example`
+- `QLNS_Web/.gitignore`
+- `QLNS_Web/.ui_audit.py`
+- `QLNS_Web/Dockerfile`
+- `QLNS_Web/README.md`
+- `QLNS_Web/app.py`
+- `QLNS_Web/app_catalog.py`
+- `QLNS_Web/app_errors.py`
+- `QLNS_Web/auth.py`
+- `QLNS_Web/config.py`
+- `QLNS_Web/database/__init__.py`
+- `QLNS_Web/database/db.py`
+- `QLNS_Web/database/migrate_db.py`
+- `QLNS_Web/database/migrations/00_create_database.sql`
+- `QLNS_Web/database/migrations/01_inspect_database.sql`
+- `QLNS_Web/database/operations_schema.py`
+- `QLNS_Web/database/reporting_history.py`
+- `QLNS_Web/database/schema_migrations.py`
+- `QLNS_Web/database/schema_setup.py`
+- `QLNS_Web/database/setup_db.py`
+- `QLNS_Web/db.py`
+- `QLNS_Web/docs/AI_EVIDENCE/01_REQUIREMENT_ANALYSIS/.gitkeep`
+- `QLNS_Web/docs/AI_EVIDENCE/02_SYSTEM_DESIGN/.gitkeep`
+- `QLNS_Web/docs/AI_EVIDENCE/03_CODING_TESTING/.gitkeep`
+- `QLNS_Web/docs/API_INTEGRATION.md`
+- `QLNS_Web/docs/AUDIT_REPORT.md`
+- `QLNS_Web/docs/AZURE_DEPLOYMENT.md`
+- `QLNS_Web/docs/BACKUP_RESTORE.md`
+- `QLNS_Web/docs/CAPABILITY_MAP.md`
+- `QLNS_Web/docs/INTEGRATION_TEST_PLAN.md`
+- `QLNS_Web/docs/SECURITY_REVIEW.md`
+- `QLNS_Web/docs/SQL_SERVER_SSMS_GUIDE.md`
+- `QLNS_Web/docs/SYSTEM_ARCHITECTURE.md`
+- `QLNS_Web/instance/.gitkeep`
+- `QLNS_Web/migrate_db.py`
+- `QLNS_Web/permissions.py`
+- `QLNS_Web/requirements-azure.txt`
+- `QLNS_Web/requirements.txt`
+- `QLNS_Web/routes/__init__.py`
+- `QLNS_Web/routes/accounts.py`
+- `QLNS_Web/routes/auth_routes.py`
+- `QLNS_Web/schema_migrations.py`
+- `QLNS_Web/schema_setup.py`
+- `QLNS_Web/scripts/__init__.py`
+- `QLNS_Web/scripts/backup_sqlserver.ps1`
+- `QLNS_Web/scripts/seed_data.py`
+- `QLNS_Web/seed_sample.py`
+- `QLNS_Web/sensitive_audit.py`
+- `QLNS_Web/services/__init__.py`
+- `QLNS_Web/services/audit_service.py`
+- `QLNS_Web/services/auth_service.py`
+- `QLNS_Web/services/common_service.py`
+- `QLNS_Web/setup_db.py`
+- `QLNS_Web/static/css/style.css`
+- `QLNS_Web/static/css/user-guide.css`
+- `QLNS_Web/static/images/.gitkeep`
+- `QLNS_Web/static/images/login-hr-workspace.webp`
+- `QLNS_Web/static/js/main.js`
+- `QLNS_Web/templates/_navigation.html`
+- `QLNS_Web/templates/_number_formats.html`
+- `QLNS_Web/templates/auth/login.html`
+- `QLNS_Web/templates/auth/password.html`
+- `QLNS_Web/templates/auth/taikhoan.html`
+- `QLNS_Web/templates/base.html`
+- `QLNS_Web/templates/errors/error.html`
+- `QLNS_Web/templates/user_guide.html`
+- `QLNS_Web/tests/test_permissions_and_migrations.py`
+- `QLNS_Web/tests/test_sqlserver_ssms_assets.py`
+- `QLNS_Web/tests/test_user_guide.py`
+- `QLNS_Web/utils/__init__.py`
+- `QLNS_Web/utils/app_catalog.py`
+- `QLNS_Web/utils/auth.py`
+- `QLNS_Web/utils/decorators.py`
+- `QLNS_Web/utils/error_handlers.py`
+- `QLNS_Web/utils/permissions.py`
+- `QLNS_Web/utils/user_guide.py`
+- `QLNS_Web/web_auth.py`
+
+## 02-nhan-su-hop-dong.zip (32 tệp)
+
+- `QLNS_Web/contracts.py`
+- `QLNS_Web/docs/SPEC-employee-master-profile.md`
+- `QLNS_Web/docscan.py`
+- `QLNS_Web/employee_profiles.py`
+- `QLNS_Web/routes/contract_routes.py`
+- `QLNS_Web/routes/department_routes.py`
+- `QLNS_Web/routes/departments.py`
+- `QLNS_Web/routes/employee_routes.py`
+- `QLNS_Web/routes/employees.py`
+- `QLNS_Web/services/ai/__init__.py`
+- `QLNS_Web/services/ai/ai_service.py`
+- `QLNS_Web/services/ai/document_scan_service.py`
+- `QLNS_Web/services/ai_service.py`
+- `QLNS_Web/services/contract_signature.py`
+- `QLNS_Web/services/contract_status_service.py`
+- `QLNS_Web/services/employee_service.py`
+- `QLNS_Web/services/module_listing.py`
+- `QLNS_Web/templates/contracts/contract_ai.html`
+- `QLNS_Web/templates/contracts/contract_lifecycle.html`
+- `QLNS_Web/templates/contracts/contracts_employee.html`
+- `QLNS_Web/templates/departments/module.html`
+- `QLNS_Web/templates/departments/organization.html`
+- `QLNS_Web/templates/departments/transfer.html`
+- `QLNS_Web/templates/employees/employee_profile_audit.html`
+- `QLNS_Web/templates/employees/employee_record_retention.html`
+- `QLNS_Web/templates/employees/employee_records.html`
+- `QLNS_Web/templates/employees/employee_self_profile.html`
+- `QLNS_Web/templates/employees/employment_history.html`
+- `QLNS_Web/templates/operations/checklist.html`
+- `QLNS_Web/tests/test_contract_transactions.py`
+- `QLNS_Web/tests/test_department_forms.py`
+- `QLNS_Web/tests/test_employee_records.py`
+
+## 03-cham-cong-nghi-phep.zip (23 tệp)
+
+- `QLNS_Web/routes/attendance.py`
+- `QLNS_Web/routes/attendance_routes.py`
+- `QLNS_Web/routes/leave.py`
+- `QLNS_Web/routes/leave_routes.py`
+- `QLNS_Web/services/ai/attendance_anomaly_service.py`
+- `QLNS_Web/services/attendance/__init__.py`
+- `QLNS_Web/services/attendance/attendance_correction.py`
+- `QLNS_Web/services/attendance/attendance_service.py`
+- `QLNS_Web/services/attendance/leave_service.py`
+- `QLNS_Web/services/attendance/shift_events.py`
+- `QLNS_Web/services/attendance/work_schedule.py`
+- `QLNS_Web/services/attendance_anomaly_service.py`
+- `QLNS_Web/services/attendance_service.py`
+- `QLNS_Web/services/leave_service.py`
+- `QLNS_Web/static/js/attendance-ai-anomalies.js`
+- `QLNS_Web/static/js/attendance.js`
+- `QLNS_Web/templates/attendance/attendance.html`
+- `QLNS_Web/templates/attendance/attendance_anomalies.html`
+- `QLNS_Web/templates/attendance/workforce_shifts.html`
+- `QLNS_Web/templates/leave/leave.html`
+- `QLNS_Web/templates/operations/attendance_shifts.html`
+- `QLNS_Web/templates/overtime/overtime.html`
+- `QLNS_Web/tests/test_face_attendance_contract.py`
+
+## 04-tien-luong-kpi.zip (22 tệp)
+
+- `QLNS_Web/database/payroll_sources.py`
+- `QLNS_Web/docs/DEMO_PAYROLL.md`
+- `QLNS_Web/docs/PAYROLL_POLICY_GUIDE.md`
+- `QLNS_Web/docs/demo-payroll-policy.json`
+- `QLNS_Web/payroll.py`
+- `QLNS_Web/payroll_engine.py`
+- `QLNS_Web/routes/kpi.py`
+- `QLNS_Web/routes/kpi_routes.py`
+- `QLNS_Web/routes/payroll.py`
+- `QLNS_Web/routes/payroll_routes.py`
+- `QLNS_Web/services/kpi/__init__.py`
+- `QLNS_Web/services/payroll/__init__.py`
+- `QLNS_Web/services/payroll/payroll_engine.py`
+- `QLNS_Web/services/payroll/payroll_service.py`
+- `QLNS_Web/services/payroll_service.py`
+- `QLNS_Web/static/js/payroll-ai-rules.js`
+- `QLNS_Web/templates/kpi/kpi.html`
+- `QLNS_Web/templates/operations/payroll_review.html`
+- `QLNS_Web/templates/payroll/my_salary_slips.html`
+- `QLNS_Web/templates/payroll/salary.html`
+- `QLNS_Web/templates/payroll/salary_slip.html`
+- `QLNS_Web/tests/test_payroll_transactions.py`
+
+## 05-bao-cao-dashboard.zip (22 tệp)
+
+- `QLNS_Web/export_utils.py`
+- `QLNS_Web/routes/dashboard.py`
+- `QLNS_Web/routes/dashboard_routes.py`
+- `QLNS_Web/routes/operations_routes.py`
+- `QLNS_Web/routes/report_routes.py`
+- `QLNS_Web/routes/reports.py`
+- `QLNS_Web/services/excel_import.py`
+- `QLNS_Web/services/operations_service.py`
+- `QLNS_Web/services/report_service.py`
+- `QLNS_Web/services/reports/__init__.py`
+- `QLNS_Web/services/reports/report_service.py`
+- `QLNS_Web/static/css/reports.css`
+- `QLNS_Web/templates/dashboard.html`
+- `QLNS_Web/templates/operations/excel.html`
+- `QLNS_Web/templates/operations/inbox.html`
+- `QLNS_Web/templates/reports/_export_form.html`
+- `QLNS_Web/templates/reports/reports.html`
+- `QLNS_Web/templates/reports/sensitive_access_audit.html`
+- `QLNS_Web/tests/test_hr_reports.py`
+- `QLNS_Web/tests/test_operational_regressions.py`
+- `QLNS_Web/tests/test_operations.py`
+- `QLNS_Web/utils/export_utils.py`
