@@ -12,7 +12,7 @@
 | Quản lý phòng ban | Đơn vị, phòng ban, chức danh, vị trí công việc, sơ đồ tổ chức, điều chuyển |
 | Quản lý nhân viên | Hồ sơ chuẩn theo MaNV, CRUD, tìm kiếm/lọc, lịch sử công tác, tài liệu điện tử |
 | Quản lý hợp đồng | Danh sách, mẫu, tệp/phiên bản, soạn nháp AI, vòng đời hợp đồng |
-| Quản lý chấm công | Sự kiện vào/ra, đối soát, ca làm việc, tăng ca và phương thức ghi nhận dự phòng |
+| Quản lý chấm công | Chấm công vào/ra, nhận diện khuôn mặt qua camera, quản lý ca làm việc, tăng ca, đối soát và phương thức ghi nhận dự phòng |
 | Quản lý nghỉ phép | Đơn nghỉ, duyệt, kiểm tra trùng lịch, lịch làm việc và quỹ phép |
 | Quản lý tiền lương | Tính lương, điều chỉnh, chính sách, phê duyệt, khóa kỳ, phiếu lương |
 | KPI & thưởng hiệu suất | Thiết lập chỉ tiêu, gán theo phòng ban/cá nhân, nhập kết quả, chấm điểm, xác nhận và chuyển thưởng sang lương |
