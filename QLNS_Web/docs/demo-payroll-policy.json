@@ -1,0 +1,41 @@
+{
+  "base_salary_taxable": true,
+  "base_salary_insurable": true,
+  "salary_proration_basis": "calendar_days",
+  "standard_workdays_per_month": 22,
+  "hours_per_workday": 8,
+  "attendance_bonus_min_days": 22,
+  "attendance_bonus_rate": 0,
+  "overtime_factor": 1.5,
+  "overtime_rates": {
+    "ordinary_day": 1.5,
+    "weekly_rest_day": 2,
+    "holiday": 3,
+    "night": 0.30,
+    "night_overtime_extra": 0.20
+  },
+  "components": {
+    "attendance_bonus": {"taxable": true, "insurable": false},
+    "overtime": {"taxable": true, "insurable": false},
+    "extra_bonus": {"taxable": true, "insurable": false},
+    "payroll_deductions": {"taxable": false, "insurable": false}
+  },
+  "tax": {
+    "personal_deduction": 10000000,
+    "dependent_deduction": 0,
+    "employee_contributions_reduce_taxable_base": true,
+    "allow_other_tax_deductions": false,
+    "brackets": [{"up_to": null, "rate": 0.10}],
+    "nonresident_flat_rate": 0.20
+  },
+  "insurance": {
+    "limits": {
+      "bhxh": {"minimum_base": null, "maximum_base": null},
+      "bhyt": {"minimum_base": null, "maximum_base": null},
+      "bhtn": {"minimum_base": null, "maximum_base": null},
+      "tnld_bnn": {"minimum_base": null, "maximum_base": null}
+    },
+    "employee_rates": {"bhxh": 0.08, "bhyt": 0.015, "bhtn": 0.01},
+    "employer_rates": {"bhxh": 0.175, "bhyt": 0.03, "bhtn": 0.01, "tnld_bnn": 0.005}
+  }
+}

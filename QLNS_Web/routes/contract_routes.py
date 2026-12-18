@@ -37,8 +37,11 @@ from flask import (
 from werkzeug.utils import secure_filename
 
 import config
-import db
+from database import db
 from services import audit_service as sensitive_audit
+from services.attendance.attendance_service import today_vietnam
+from services.contract_signature import MAX_SIGNATURE_SIZE, save_verification, verify_document
+from services.contract_status_service import sync_contract_statuses
 from utils.permissions import role_can
 from utils.decorators import login_required
 
@@ -193,16 +196,10 @@ def admin_required(f):
     return w
 
 
-def _contract_history(mahd, action, old_status, new_status, detail=""):
-    db.execute(
+def _contract_history(tx, mahd, action, old_status, new_status, detail=""):
+    tx.execute(
         "INSERT INTO LichSuHopDong(MaHD,HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,?,?,?,?,?)",
         (mahd, action, old_status, new_status, (detail or "")[:1000], session["user"]["user"]),
-    )
-
-
-def sync_contract_statuses():
-    db.execute(
-        "UPDATE HopDong SET TrangThai=N'Hết hạn' WHERE TrangThai IN (N'Còn hiệu lực',N'Đã ký') AND NgayKetThuc IS NOT NULL AND NgayKetThuc<CAST(GETDATE() AS DATE); UPDATE HopDong SET TrangThai=N'Còn hiệu lực' WHERE TrangThai=N'Đã ký' AND NgayBatDau<=CAST(GETDATE() AS DATE) AND (NgayKetThuc IS NULL OR NgayKetThuc>=CAST(GETDATE() AS DATE))"
     )
 
 
@@ -1566,308 +1563,340 @@ def cua_toi():
     )
 
 
+def _update_contract_lifecycle(tx, mahd):
+    row = tx.query(
+        "SELECT MaNV,LoaiHD,NgayBatDau,NgayKetThuc,LuongHD,TrangThai,PhienBan,HopDongGoc FROM HopDong WITH (UPDLOCK,HOLDLOCK) WHERE MaHD=?",
+        (mahd,),
+    )[1]
+    if not row:
+        raise ValueError("Không tìm thấy hợp đồng.")
+    (
+        employee_id,
+        contract_type,
+        start,
+        end,
+        salary,
+        old_status,
+        version,
+        parent_contract_id,
+    ) = row[0]
+    submitted_version = request.form.get("contract_version")
+    submitted_status = request.form.get("contract_status")
+    if ((submitted_version is not None and submitted_version != str(version))
+            or (submitted_status is not None and submitted_status != old_status)):
+        raise ValueError("Hợp đồng đã thay đổi. Hãy tải lại trang trước khi tiếp tục.")
+    action = request.form.get("action", "")
+    actor = session["user"]["user"]
+
+    if action == "verify_signature":
+        file_id = int(request.form.get('file_id', '0'))
+        data = tx.scalar("SELECT TepData FROM TepHopDong WHERE MaTep=? AND MaHD=? AND TrangThai=N'Đã ký'", (file_id, mahd))
+        if data is None:
+            raise ValueError('Không tìm thấy bản ký thuộc hợp đồng này.')
+        upload = request.files.get('signature')
+        signature = upload.stream.read(MAX_SIGNATURE_SIZE + 1) if upload else b''
+        verification = verify_document(bytes(data), signature)
+        save_verification(tx, file_id, signature, verification, actor)
+        _contract_history(tx, mahd, 'xac_minh_chu_ky_so', old_status, old_status, f'Tệp {file_id} · SHA-256 {verification[0]}')
+        return 'Đã xác minh chữ ký số của tệp hợp đồng.'
+    if action == "submit_review":
+        draft_doc = tx.query(
+            "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Bản nháp' ORDER BY PhienBan DESC",
+            (mahd,),
+        )[1]
+        if old_status not in ("Bản nháp", "Đã ký", "Còn hiệu lực", "Hết hạn") or (
+            old_status != "Bản nháp" and not draft_doc
+        ):
+            raise ValueError("Chỉ hợp đồng nháp hoặc phiên bản AI nháp mới được gửi duyệt.")
+        new_status = "Chờ duyệt" if old_status == "Bản nháp" else old_status
+        if old_status == "Bản nháp":
+            tx.execute("UPDATE HopDong SET TrangThai=N'Chờ duyệt' WHERE MaHD=?", (mahd,))
+        if draft_doc:
+            tx.execute(
+                "UPDATE TepHopDong SET TrangThai=N'Chờ duyệt' WHERE MaTep=?",
+                (draft_doc[0][0],),
+            )
+        _contract_history(
+            tx,
+            mahd,
+            "gui_duyet",
+            old_status,
+            new_status,
+            "Chuyển bản nháp sang chờ HR/pháp chế duyệt.",
+        )
+        return "Đã gửi bản hợp đồng để HR/pháp chế kiểm tra."
+    elif action == "approve":
+        pending_doc = tx.query(
+            "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Chờ duyệt' ORDER BY PhienBan DESC",
+            (mahd,),
+        )[1]
+        if old_status != "Chờ duyệt" and (
+            not pending_doc or old_status not in ("Đã ký", "Còn hiệu lực", "Hết hạn")
+        ):
+            raise ValueError("Hợp đồng chưa ở trạng thái chờ duyệt.")
+        new_status = "Đã duyệt" if old_status == "Chờ duyệt" else old_status
+        if old_status == "Chờ duyệt":
+            tx.execute(
+                "UPDATE HopDong SET TrangThai=N'Đã duyệt',NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaHD=?",
+                (actor, mahd),
+            )
+        else:
+            tx.execute(
+                "UPDATE HopDong SET NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaHD=?",
+                (actor, mahd),
+            )
+        if pending_doc:
+            tx.execute(
+                "UPDATE TepHopDong SET TrangThai=N'Đã duyệt',NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaTep=?",
+                (actor, pending_doc[0][0]),
+            )
+        new_status = "Đã duyệt" if old_status == "Chờ duyệt" else old_status
+        _contract_history(
+            tx,
+            mahd, "duyet", old_status, new_status, "HR/pháp chế duyệt bản nháp."
+        )
+        return "Đã duyệt bản nháp. Bản mới chỉ được ghi nhận chính thức sau khi tải lên tệp đã ký."
+    elif action == "return_draft":
+        pending_doc = tx.query(
+            "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Chờ duyệt' ORDER BY PhienBan DESC",
+            (mahd,),
+        )[1]
+        if old_status != "Chờ duyệt" and not pending_doc:
+            raise ValueError("Chỉ bản đang chờ duyệt mới có thể trả lại.")
+        reason = request.form.get("LyDo", "").strip()
+        if not reason:
+            raise ValueError("Hãy ghi nội dung cần chỉnh sửa khi trả bản nháp.")
+        new_status = "Bản nháp" if old_status == "Chờ duyệt" else old_status
+        if old_status == "Chờ duyệt":
+            tx.execute("UPDATE HopDong SET TrangThai=N'Bản nháp' WHERE MaHD=?", (mahd,))
+        if pending_doc:
+            tx.execute(
+                "UPDATE TepHopDong SET TrangThai=N'Bị từ chối',GhiChu=? WHERE MaTep=?",
+                (reason[:1000], pending_doc[0][0]),
+            )
+        _contract_history(tx, mahd, "tra_lai_chinh_sua", old_status, new_status, reason)
+        return "Đã trả bản nháp để chỉnh sửa; lịch sử được lưu."
+    elif action == "sign":
+        approved_doc = tx.query(
+            "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Đã duyệt' ORDER BY PhienBan DESC",
+            (mahd,),
+        )[1]
+        if old_status not in ("Đã duyệt", "Đã ký", "Còn hiệu lực", "Hết hạn") or (
+            old_status != "Đã duyệt" and not approved_doc
+        ):
+            raise ValueError("Chỉ hợp đồng đã duyệt mới được ghi nhận bản ký chính thức.")
+        today = today_vietnam()
+        signed_on = date.fromisoformat(request.form.get("NgayKy", ""))
+        if signed_on > today:
+            raise ValueError("Ngày ký không được ở tương lai.")
+        filename, file_format, data = _contract_file(request.files.get("file"))
+        upload_signature = request.files.get('signature')
+        if upload_signature and upload_signature.filename:
+            signature = upload_signature.stream.read(MAX_SIGNATURE_SIZE + 1)
+            verification = verify_document(data, signature)
+        else:
+            verification = None
+        file_version = (
+            tx.scalar(
+                "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?", (mahd,)
+            )
+            or 1
+        )
+        approver = tx.scalar("SELECT NguoiDuyet FROM HopDong WHERE MaHD=?", (mahd,))
+        approved_at = tx.scalar("SELECT NgayDuyet FROM HopDong WHERE MaHD=?", (mahd,))
+        final_status = (
+            old_status
+            if old_status in ("Đã ký", "Còn hiệu lực")
+            else (
+                "Đã ký"
+                if start > today
+                else ("Hết hạn" if end and end < today else "Còn hiệu lực")
+            )
+        )
+        official_file = tx.scalar(
+            "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,NguoiDuyet,NgayDuyet,NgayKy,GhiChu) OUTPUT INSERTED.MaTep VALUES(?,?,?,?,?,?,N'Bản chính thức đã ký',N'Đã ký',?,?,?,?,N'Tệp gốc do HR tải lên sau khi ký')",
+            (
+                mahd,
+                filename,
+                file_format,
+                data,
+                "",
+                actor,
+                file_version,
+                approver,
+                approved_at,
+                signed_on,
+            ),
+        )
+        if verification:
+            save_verification(tx, official_file, signature, verification, actor)
+        if approved_doc:
+            tx.execute(
+                "UPDATE TepHopDong SET TrangThai=N'Đã phát hành' WHERE MaTep=?",
+                (approved_doc[0][0],),
+            )
+        tx.execute(
+            "UPDATE HopDong SET TrangThai=?,NgayKy=?,NguoiKy=?,PhienBan=PhienBan+1 WHERE MaHD=?",
+            (final_status, signed_on, actor, mahd),
+        )
+        _contract_history(
+            tx,
+            mahd,
+            "ky_chinh_thuc",
+            old_status,
+            final_status,
+            f"Phiên bản tệp {file_version}; ngày ký {signed_on}.",
+        )
+        if parent_contract_id and start <= today:
+            parent_status = tx.scalar(
+                "SELECT TrangThai FROM HopDong WITH (UPDLOCK,HOLDLOCK) WHERE MaHD=?", (parent_contract_id,)
+            )
+            if parent_status in ("Đã ký", "Còn hiệu lực", "Hết hạn"):
+                tx.execute(
+                    "UPDATE HopDong SET TrangThai=N'Đã gia hạn' WHERE MaHD=?",
+                    (parent_contract_id,),
+                )
+                _contract_history(
+                    tx,
+                    parent_contract_id,
+                    "gia_han_hoan_tat",
+                    parent_status,
+                    "Đã gia hạn",
+                    f"Hợp đồng #{mahd} đã được ký thay thế.",
+                )
+        return "Đã lưu bản ký chính thức và ghi nhận ngày ký."
+    elif action == "renew":
+        if old_status not in ("Đã ký", "Còn hiệu lực", "Hết hạn"):
+            raise ValueError("Chỉ hợp đồng đã ký/đã hiệu lực mới được gia hạn hoặc tái ký.")
+        new_start = date.fromisoformat(request.form.get("NgayBatDauMoi", ""))
+        end_value = request.form.get("NgayKetThucMoi", "").strip()
+        new_end = date.fromisoformat(end_value) if end_value else None
+        new_salary = int(float(request.form.get("LuongMoi", salary or 0)))
+        if (
+            (contract_type != "Không thời hạn" and not new_end)
+            or (new_end and new_end < new_start)
+            or new_salary < 0
+        ):
+            raise ValueError("Ngày kết thúc hoặc mức lương mới không hợp lệ.")
+        earliest_renewal_start = max(
+            (end + timedelta(days=1)) if end else (date.today() + timedelta(days=1)),
+            date.today(),
+        )
+        if new_start < earliest_renewal_start:
+            raise ValueError(
+                "Ngày bắt đầu hợp đồng mới phải sau ngày kết thúc hợp đồng hiện tại; "
+                "nếu hợp đồng hiện tại không thời hạn, hãy chọn ngày bắt đầu trong tương lai."
+            )
+        new_id = tx.query(
+            """INSERT INTO HopDong(MaNV,LoaiHD,NgayBatDau,NgayKetThuc,LuongHD,TrangThai,NguoiLap,PhienBan,HopDongGoc)
+               OUTPUT INSERTED.MaHD VALUES(?,?,?,?,?,N'Bản nháp',?,?,?)""",
+            (
+                employee_id,
+                contract_type,
+                new_start,
+                new_end,
+                new_salary,
+                actor,
+                version + 1,
+                mahd,
+            ),
+        )[1][0][0]
+        _contract_history(
+            tx,
+            mahd,
+            "tao_ban_nhap_gia_han",
+            old_status,
+            old_status,
+            f"Tạo hợp đồng nháp mới #{new_id}, phiên bản {version + 1}; hợp đồng hiện tại áp dụng theo thời hạn đã ký.",
+        )
+        tx.execute(
+            "INSERT INTO LichSuHopDong(MaHD,HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,N'tai_ky',NULL,N'Bản nháp',?,?)",
+            (new_id, f"Gia hạn/tái ký từ hợp đồng #{mahd}", actor),
+        )
+        return f"Đã tạo hợp đồng nháp #{new_id} để tái ký; hợp đồng cũ được lưu lịch sử."
+    elif action == "terminate":
+        if old_status not in ("Đã ký", "Còn hiệu lực"):
+            raise ValueError("Chỉ hợp đồng đã ký hoặc đang hiệu lực mới được chấm dứt.")
+        ended_on = date.fromisoformat(request.form.get("NgayChamDut", ""))
+        reason = request.form.get("LyDo", "").strip()
+        if ended_on < start or ended_on > date.today() or not reason:
+            raise ValueError("Cần ngày chấm dứt hợp lệ và lý do.")
+        tx.execute(
+            "UPDATE HopDong SET TrangThai=N'Đã chấm dứt',NgayKetThuc=?,LyDoChamDut=? WHERE MaHD=?",
+            (ended_on, reason[:1000], mahd),
+        )
+        _contract_history(
+            tx,
+            mahd, "cham_dut", old_status, "Đã chấm dứt", f"{ended_on}: {reason}"
+        )
+        return "Đã ghi nhận chấm dứt hợp đồng."
+    elif action == "attach":
+        doc_type = request.form.get("LoaiTaiLieu", "")
+        allowed_types = (
+            "Phụ lục",
+            "Quyết định thay đổi lương",
+            "Quyết định thay đổi chức vụ",
+            "Tài liệu khác",
+        )
+        if doc_type not in allowed_types:
+            raise ValueError("Loại tài liệu đính kèm không hợp lệ.")
+        filename, file_format, data = _contract_file(request.files.get("file"))
+        signed = request.form.get("da_ky") == "1"
+        signed_on = (
+            date.fromisoformat(request.form.get("NgayKy", ""))
+            if signed and request.form.get("NgayKy")
+            else None
+        )
+        if signed and not signed_on:
+            raise ValueError("Cần ghi ngày ký khi xác nhận phụ lục/quyết định đã ký.")
+        if signed and signed_on > date.today():
+            raise ValueError("Ngày ký không được ở tương lai.")
+        note = request.form.get("GhiChu", "").strip()[:1000]
+        file_version = (
+            tx.scalar(
+                "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?", (mahd,)
+            )
+            or 1
+        )
+        tx.execute(
+            "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,NgayKy,GhiChu) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                mahd,
+                filename,
+                file_format,
+                data,
+                "",
+                actor,
+                doc_type,
+                "Đã ký" if signed else "Bản nháp",
+                file_version,
+                signed_on,
+                note,
+            ),
+        )
+        tx.execute("UPDATE HopDong SET PhienBan=PhienBan+1 WHERE MaHD=?", (mahd,))
+        _contract_history(
+            tx,
+            mahd,
+            "tai_lieu",
+            old_status,
+            old_status,
+            f"{doc_type} · phiên bản tài liệu {file_version} · {note}",
+        )
+        return "Đã lưu tài liệu/phụ lục vào lịch sử hợp đồng."
+    else:
+        raise ValueError("Thao tác vòng đời hợp đồng không hợp lệ.")
+
+
 @bp.route("/hopdong/vong-doi/<int:mahd>", methods=["GET", "POST"])
 @admin_required
 def vong_doi(mahd):
     sync_contract_statuses()
     if request.method == "POST":
         try:
-            row = db.query(
-                "SELECT MaNV,LoaiHD,NgayBatDau,NgayKetThuc,LuongHD,TrangThai,PhienBan,HopDongGoc FROM HopDong WHERE MaHD=?",
-                (mahd,),
-            )[1]
-            if not row:
-                raise ValueError("Không tìm thấy hợp đồng.")
-            (
-                employee_id,
-                contract_type,
-                start,
-                end,
-                salary,
-                old_status,
-                version,
-                parent_contract_id,
-            ) = row[0]
-            action = request.form.get("action", "")
-            actor = session["user"]["user"]
-
-            if action == "submit_review":
-                draft_doc = db.query(
-                    "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Bản nháp' ORDER BY PhienBan DESC",
-                    (mahd,),
-                )[1]
-                if old_status not in ("Bản nháp", "Đã ký", "Còn hiệu lực", "Hết hạn") or (
-                    old_status != "Bản nháp" and not draft_doc
-                ):
-                    raise ValueError("Chỉ hợp đồng nháp hoặc phiên bản AI nháp mới được gửi duyệt.")
-                new_status = "Chờ duyệt" if old_status == "Bản nháp" else old_status
-                if old_status == "Bản nháp":
-                    db.execute("UPDATE HopDong SET TrangThai=N'Chờ duyệt' WHERE MaHD=?", (mahd,))
-                if draft_doc:
-                    db.execute(
-                        "UPDATE TepHopDong SET TrangThai=N'Chờ duyệt' WHERE MaTep=?",
-                        (draft_doc[0][0],),
-                    )
-                _contract_history(
-                    mahd,
-                    "gui_duyet",
-                    old_status,
-                    new_status,
-                    "Chuyển bản nháp sang chờ HR/pháp chế duyệt.",
-                )
-                flash("Đã gửi bản hợp đồng để HR/pháp chế kiểm tra.", "success")
-            elif action == "approve":
-                pending_doc = db.query(
-                    "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Chờ duyệt' ORDER BY PhienBan DESC",
-                    (mahd,),
-                )[1]
-                if old_status != "Chờ duyệt" and (
-                    not pending_doc or old_status not in ("Đã ký", "Còn hiệu lực", "Hết hạn")
-                ):
-                    raise ValueError("Hợp đồng chưa ở trạng thái chờ duyệt.")
-                new_status = "Đã duyệt" if old_status == "Chờ duyệt" else old_status
-                if old_status == "Chờ duyệt":
-                    db.execute(
-                        "UPDATE HopDong SET TrangThai=N'Đã duyệt',NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaHD=?",
-                        (actor, mahd),
-                    )
-                else:
-                    db.execute(
-                        "UPDATE HopDong SET NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaHD=?",
-                        (actor, mahd),
-                    )
-                if pending_doc:
-                    db.execute(
-                        "UPDATE TepHopDong SET TrangThai=N'Đã duyệt',NguoiDuyet=?,NgayDuyet=SYSUTCDATETIME() WHERE MaTep=?",
-                        (actor, pending_doc[0][0]),
-                    )
-                new_status = "Đã duyệt" if old_status == "Chờ duyệt" else old_status
-                _contract_history(
-                    mahd, "duyet", old_status, new_status, "HR/pháp chế duyệt bản nháp."
-                )
-                flash(
-                    "Đã duyệt bản nháp. Bản mới chỉ được ghi nhận chính thức sau khi tải lên tệp đã ký.",
-                    "success",
-                )
-            elif action == "return_draft":
-                pending_doc = db.query(
-                    "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Chờ duyệt' ORDER BY PhienBan DESC",
-                    (mahd,),
-                )[1]
-                if old_status != "Chờ duyệt" and not pending_doc:
-                    raise ValueError("Chỉ bản đang chờ duyệt mới có thể trả lại.")
-                reason = request.form.get("LyDo", "").strip()
-                if not reason:
-                    raise ValueError("Hãy ghi nội dung cần chỉnh sửa khi trả bản nháp.")
-                new_status = "Bản nháp" if old_status == "Chờ duyệt" else old_status
-                if old_status == "Chờ duyệt":
-                    db.execute("UPDATE HopDong SET TrangThai=N'Bản nháp' WHERE MaHD=?", (mahd,))
-                if pending_doc:
-                    db.execute(
-                        "UPDATE TepHopDong SET TrangThai=N'Bị từ chối',GhiChu=? WHERE MaTep=?",
-                        (reason[:1000], pending_doc[0][0]),
-                    )
-                _contract_history(mahd, "tra_lai_chinh_sua", old_status, new_status, reason)
-                flash("Đã trả bản nháp để chỉnh sửa; lịch sử được lưu.", "success")
-            elif action == "sign":
-                approved_doc = db.query(
-                    "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Đã duyệt' ORDER BY PhienBan DESC",
-                    (mahd,),
-                )[1]
-                if old_status not in ("Đã duyệt", "Đã ký", "Còn hiệu lực", "Hết hạn") or (
-                    old_status != "Đã duyệt" and not approved_doc
-                ):
-                    raise ValueError("Chỉ hợp đồng đã duyệt mới được ghi nhận bản ký chính thức.")
-                signed_on = date.fromisoformat(request.form.get("NgayKy", ""))
-                if signed_on > date.today():
-                    raise ValueError("Ngày ký không được ở tương lai.")
-                filename, file_format, data = _contract_file(request.files.get("file"))
-                file_version = (
-                    db.scalar(
-                        "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?", (mahd,)
-                    )
-                    or 1
-                )
-                approver = db.scalar("SELECT NguoiDuyet FROM HopDong WHERE MaHD=?", (mahd,))
-                approved_at = db.scalar("SELECT NgayDuyet FROM HopDong WHERE MaHD=?", (mahd,))
-                final_status = (
-                    old_status
-                    if old_status in ("Đã ký", "Còn hiệu lực")
-                    else (
-                        "Đã ký"
-                        if start > date.today()
-                        else ("Hết hạn" if end and end < date.today() else "Còn hiệu lực")
-                    )
-                )
-                db.execute(
-                    "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,NguoiDuyet,NgayDuyet,NgayKy,GhiChu) VALUES(?,?,?,?,?,?,N'Bản chính thức đã ký',N'Đã ký',?,?,?,?,N'Tệp gốc do HR tải lên sau khi ký')",
-                    (
-                        mahd,
-                        filename,
-                        file_format,
-                        data,
-                        "",
-                        actor,
-                        file_version,
-                        approver,
-                        approved_at,
-                        signed_on,
-                    ),
-                )
-                if approved_doc:
-                    db.execute(
-                        "UPDATE TepHopDong SET TrangThai=N'Đã phát hành' WHERE MaTep=?",
-                        (approved_doc[0][0],),
-                    )
-                db.execute(
-                    "UPDATE HopDong SET TrangThai=?,NgayKy=?,NguoiKy=?,PhienBan=PhienBan+1 WHERE MaHD=?",
-                    (final_status, signed_on, actor, mahd),
-                )
-                _contract_history(
-                    mahd,
-                    "ky_chinh_thuc",
-                    old_status,
-                    final_status,
-                    f"Phiên bản tệp {file_version}; ngày ký {signed_on}.",
-                )
-                if parent_contract_id:
-                    parent_status = db.scalar(
-                        "SELECT TrangThai FROM HopDong WHERE MaHD=?", (parent_contract_id,)
-                    )
-                    if parent_status in ("Đã ký", "Còn hiệu lực", "Hết hạn"):
-                        db.execute(
-                            "UPDATE HopDong SET TrangThai=N'Đã gia hạn' WHERE MaHD=?",
-                            (parent_contract_id,),
-                        )
-                        _contract_history(
-                            parent_contract_id,
-                            "gia_han_hoan_tat",
-                            parent_status,
-                            "Đã gia hạn",
-                            f"Hợp đồng #{mahd} đã được ký thay thế.",
-                        )
-                flash("Đã lưu bản ký chính thức và ghi nhận ngày ký.", "success")
-            elif action == "renew":
-                if old_status not in ("Đã ký", "Còn hiệu lực", "Hết hạn"):
-                    raise ValueError("Chỉ hợp đồng đã ký/đã hiệu lực mới được gia hạn hoặc tái ký.")
-                new_start = date.fromisoformat(request.form.get("NgayBatDauMoi", ""))
-                end_value = request.form.get("NgayKetThucMoi", "").strip()
-                new_end = date.fromisoformat(end_value) if end_value else None
-                new_salary = int(float(request.form.get("LuongMoi", salary or 0)))
-                if (
-                    (contract_type != "Không thời hạn" and not new_end)
-                    or (new_end and new_end < new_start)
-                    or new_salary < 0
-                ):
-                    raise ValueError("Ngày kết thúc hoặc mức lương mới không hợp lệ.")
-                earliest_renewal_start = max(
-                    (end + timedelta(days=1)) if end else (date.today() + timedelta(days=1)),
-                    date.today(),
-                )
-                if new_start < earliest_renewal_start:
-                    raise ValueError(
-                        "Ngày bắt đầu hợp đồng mới phải sau ngày kết thúc hợp đồng hiện tại; "
-                        "nếu hợp đồng hiện tại không thời hạn, hãy chọn ngày bắt đầu trong tương lai."
-                    )
-                new_id = db.query(
-                    """INSERT INTO HopDong(MaNV,LoaiHD,NgayBatDau,NgayKetThuc,LuongHD,TrangThai,NguoiLap,PhienBan,HopDongGoc)
-                       OUTPUT INSERTED.MaHD VALUES(?,?,?,?,?,N'Bản nháp',?,?,?)""",
-                    (
-                        employee_id,
-                        contract_type,
-                        new_start,
-                        new_end,
-                        new_salary,
-                        actor,
-                        version + 1,
-                        mahd,
-                    ),
-                )[1][0][0]
-                _contract_history(
-                    mahd,
-                    "tao_ban_nhap_gia_han",
-                    old_status,
-                    old_status,
-                    f"Tạo hợp đồng nháp mới #{new_id}, phiên bản {version + 1}; hợp đồng hiện tại vẫn giữ hiệu lực đến khi bản mới được ký.",
-                )
-                db.execute(
-                    "INSERT INTO LichSuHopDong(MaHD,HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,N'tai_ky',NULL,N'Bản nháp',?,?)",
-                    (new_id, f"Gia hạn/tái ký từ hợp đồng #{mahd}", actor),
-                )
-                flash(
-                    f"Đã tạo hợp đồng nháp #{new_id} để tái ký; hợp đồng cũ được lưu lịch sử.",
-                    "success",
-                )
-            elif action == "terminate":
-                if old_status not in ("Đã ký", "Còn hiệu lực"):
-                    raise ValueError("Chỉ hợp đồng đã ký hoặc đang hiệu lực mới được chấm dứt.")
-                ended_on = date.fromisoformat(request.form.get("NgayChamDut", ""))
-                reason = request.form.get("LyDo", "").strip()
-                if ended_on < start or ended_on > date.today() or not reason:
-                    raise ValueError("Cần ngày chấm dứt hợp lệ và lý do.")
-                db.execute(
-                    "UPDATE HopDong SET TrangThai=N'Đã chấm dứt',NgayKetThuc=?,LyDoChamDut=? WHERE MaHD=?",
-                    (ended_on, reason[:1000], mahd),
-                )
-                _contract_history(
-                    mahd, "cham_dut", old_status, "Đã chấm dứt", f"{ended_on}: {reason}"
-                )
-                flash("Đã ghi nhận chấm dứt hợp đồng.", "success")
-            elif action == "attach":
-                doc_type = request.form.get("LoaiTaiLieu", "")
-                allowed_types = (
-                    "Phụ lục",
-                    "Quyết định thay đổi lương",
-                    "Quyết định thay đổi chức vụ",
-                    "Tài liệu khác",
-                )
-                if doc_type not in allowed_types:
-                    raise ValueError("Loại tài liệu đính kèm không hợp lệ.")
-                filename, file_format, data = _contract_file(request.files.get("file"))
-                signed = request.form.get("da_ky") == "1"
-                signed_on = (
-                    date.fromisoformat(request.form.get("NgayKy", ""))
-                    if signed and request.form.get("NgayKy")
-                    else None
-                )
-                if signed and not signed_on:
-                    raise ValueError("Cần ghi ngày ký khi xác nhận phụ lục/quyết định đã ký.")
-                if signed and signed_on > date.today():
-                    raise ValueError("Ngày ký không được ở tương lai.")
-                note = request.form.get("GhiChu", "").strip()[:1000]
-                file_version = (
-                    db.scalar(
-                        "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?", (mahd,)
-                    )
-                    or 1
-                )
-                db.execute(
-                    "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,NgayKy,GhiChu) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        mahd,
-                        filename,
-                        file_format,
-                        data,
-                        "",
-                        actor,
-                        doc_type,
-                        "Đã ký" if signed else "Bản nháp",
-                        file_version,
-                        signed_on,
-                        note,
-                    ),
-                )
-                db.execute("UPDATE HopDong SET PhienBan=PhienBan+1 WHERE MaHD=?", (mahd,))
-                _contract_history(
-                    mahd,
-                    "tai_lieu",
-                    old_status,
-                    old_status,
-                    f"{doc_type} · phiên bản tài liệu {file_version} · {note}",
-                )
-                flash("Đã lưu tài liệu/phụ lục vào lịch sử hợp đồng.", "success")
-            else:
-                raise ValueError("Thao tác vòng đời hợp đồng không hợp lệ.")
+            with db.transaction() as tx:
+                message = _update_contract_lifecycle(tx, mahd)
+            flash(message, "success")
         except Exception as e:
             flash(_safe_contract_error(e), "error")
         return redirect(url_for("contracts.vong_doi", mahd=mahd))
@@ -1881,7 +1910,9 @@ def vong_doi(mahd):
         return "Không tìm thấy hợp đồng.", 404
     sensitive_audit.record(contract[0][1], "HopDong", "view", session["user"]["user"])
     documents = db.query(
-        "SELECT MaTep,TenTep,DinhDang,LoaiTaiLieu,TrangThai,PhienBan,NguoiTao,NgayTao,NguoiDuyet,NgayDuyet,NgayKy,GhiChu FROM TepHopDong WHERE MaHD=? ORDER BY PhienBan DESC,MaTep DESC",
+        """SELECT t.MaTep,TenTep,DinhDang,LoaiTaiLieu,TrangThai,PhienBan,NguoiTao,NgayTao,NguoiDuyet,NgayDuyet,NgayKy,GhiChu,
+           v.XacMinhLuc,v.NguoiXacMinh,v.ChungThu,v.MaBam FROM TepHopDong t
+           LEFT JOIN XacMinhTepHopDong v ON v.MaTep=t.MaTep WHERE t.MaHD=? ORDER BY PhienBan DESC,t.MaTep DESC""",
         (mahd,),
     )[1]
     history = db.query(
@@ -2077,38 +2108,42 @@ def soan(mahd=None):
                         ),
                     )
                 else:
-                    current_status = db.scalar(
-                        "SELECT TrangThai FROM HopDong WHERE MaHD=?", (c["MaHD"],)
-                    )
-                    next_version = (
-                        db.scalar(
-                            "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?",
-                            (c["MaHD"],),
+                    with db.transaction() as tx:
+                        current_status = tx.scalar(
+                            "SELECT TrangThai FROM HopDong WITH (UPDLOCK,HOLDLOCK) WHERE MaHD=?", (c["MaHD"],)
                         )
-                        or 1
-                    )
-                    db.execute(
-                        "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,GhiChu) VALUES(?,?,?,?,?,?,N'Bản nháp AI',N'Bản nháp',?,N'AI tạo; cần HR/pháp chế kiểm tra.')",
-                        (
-                            c["MaHD"],
-                            filename,
-                            output_format,
-                            buf.getvalue(),
-                            current,
-                            session["user"]["user"],
-                            next_version,
-                        ),
-                    )
-                    db.execute(
-                        "INSERT INTO LichSuHopDong(MaHD,HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,N'tao_ban_nhap_ai',?,?,?,?)",
-                        (
-                            c["MaHD"],
-                            current_status,
-                            current_status,
-                            f"Tạo bản nháp AI phiên bản {next_version}; chưa có hiệu lực.",
-                            session["user"]["user"],
-                        ),
-                    )
+                        if current_status is None:
+                            raise ValueError("Không tìm thấy hợp đồng.")
+                        next_version = (
+                            tx.scalar(
+                                "SELECT ISNULL(MAX(PhienBan),0)+1 FROM TepHopDong WHERE MaHD=?",
+                                (c["MaHD"],),
+                            )
+                            or 1
+                        )
+                        tx.execute(
+                            "INSERT INTO TepHopDong(MaHD,TenTep,DinhDang,TepData,NoiDung,NguoiTao,LoaiTaiLieu,TrangThai,PhienBan,GhiChu) VALUES(?,?,?,?,?,?,N'Bản nháp AI',N'Bản nháp',?,N'AI tạo; cần HR/pháp chế kiểm tra.')",
+                            (
+                                c["MaHD"],
+                                filename,
+                                output_format,
+                                buf.getvalue(),
+                                current,
+                                session["user"]["user"],
+                                next_version,
+                            ),
+                        )
+                        tx.execute(
+                            "INSERT INTO LichSuHopDong(MaHD,HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien) VALUES(?,N'tao_ban_nhap_ai',?,?,?,?)",
+                            (
+                                c["MaHD"],
+                                current_status,
+                                current_status,
+                                f"Tạo bản nháp AI phiên bản {next_version}; chưa có hiệu lực.",
+                                session["user"]["user"],
+                            ),
+                        )
+                        tx.execute("UPDATE HopDong SET PhienBan=PhienBan+1 WHERE MaHD=?", (c["MaHD"],))
             except Exception as e:
                 flash(_safe_contract_error(e, "Không lưu được tệp hợp đồng vào hệ thống."), "error")
                 return render_template("contracts/contract_ai.html", **ctx)

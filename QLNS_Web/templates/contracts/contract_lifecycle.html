@@ -69,6 +69,8 @@
         <div class="data-form">
             {% if contract[8] == "Bản nháp" or has_draft_document %}
                 <form method="post">
+                    <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                    <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden"
                            name="action"
                            value="submit_review"><button class="btn secondary">Gửi HR/pháp chế duyệt</button>
@@ -76,11 +78,15 @@
             {% endif %}
             {% if contract[8] == "Chờ duyệt" or has_pending_document %}
                 <form method="post">
+                    <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                    <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden"
                            name="action"
                            value="approve"><button class="btn primary">Đánh dấu đã duyệt</button>
                 </form>
                 <form method="post" class="form-grid">
+                    <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                    <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden" name="action" value="return_draft">
                     <div class="field">
                         <label for="LyDoTraLai">Nội dung cần chỉnh sửa</label><input id="LyDoTraLai"
@@ -95,6 +101,8 @@
             {% endif %}
             {% if contract[8] == "Đã duyệt" or has_approved_document %}
                 <form method="post" enctype="multipart/form-data" class="form-grid">
+                    <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                    <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden" name="action" value="sign">
                     <div class="field">
                         <label>Ngày ký thực tế</label><input type="date"
@@ -106,8 +114,9 @@
                         <label>Bản chính thức đã ký (PDF/DOCX)</label><input type="file"
                                                                              name="file"
                                                                              accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                                                             required><small>Tệp tối đa 10 MB. Ứng dụng không tự ký hoặc tự xác nhận tính hợp pháp.</small>
+                                                                             required><small>Tệp tối đa 10 MB.</small>
                     </div>
+                    <div class="field"><label for="official-signature">Chữ ký số rời (nếu có)</label><input id="official-signature" type="file" name="signature" accept=".p7s"><small>Tệp CMS DER .p7s của bản chính thức, tối đa 512 KB.</small></div>
                     <div class="form-actions">
                         <button class="btn primary">Lưu bản ký chính thức</button>
                     </div>
@@ -125,6 +134,8 @@
                 </div>
             </div>
             <form method="post" class="data-form">
+                <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                 <input type="hidden" name="action" value="renew">
                 <div class="form-grid">
                     <div class="field">
@@ -156,6 +167,8 @@
                 </div>
             </div>
             <form method="post" class="data-form">
+                <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+                <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                 <input type="hidden" name="action" value="terminate">
                 <div class="form-grid">
                     <div class="field">
@@ -185,6 +198,8 @@
             </div>
         </div>
         <form method="post" enctype="multipart/form-data" class="data-form">
+            <input type="hidden" name="contract_version" value="{{ contract[14] }}">
+            <input type="hidden" name="contract_status" value="{{ contract[8] }}">
             <input type="hidden" name="action" value="attach">
             <div class="form-grid">
                 <div class="field">
@@ -232,7 +247,11 @@
                 </thead>
                 <tbody>
                     {% for doc in documents %}<tr><td>{{ doc[1] }}</td><td>{{ doc[3] }}</td><td>{{ doc[5] }}</td><td>{{ doc[4] }}</td><td>{{ doc[6] }}</td><td>{{ doc[8] or '—' }}</td><td>{{ doc[10] or '—' }}</td><td>{{ doc[11] or '—' }}</td><td><a class="action-link"
-                                                                                                                                                                                                                                                        href="{{ url_for('contracts.tai_tep_hop_dong',ma_tep=doc[0]) }}">Tải xuống</a></td></tr>{% else %}<tr><td colspan="9" class="empty">Chưa có tài liệu.</td></tr>{% endfor %}
+                        href="{{ url_for('contracts.tai_tep_hop_dong',ma_tep=doc[0]) }}">Tải xuống</a>
+                        {% if doc[4] == 'Đã ký' %}<details><summary>{{ 'Đã xác minh chữ ký số' if doc[12] else 'Xác minh chữ ký số' }}</summary>
+                            {% if doc[12] %}<p>{{ doc[13] }} · {{ doc[12] }} UTC</p><p>{{ doc[14] }}</p><p>SHA-256 {{ doc[15] }}</p>{% endif %}
+                            <form method="post" enctype="multipart/form-data" class="data-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ doc[0] }}"><label>Chữ ký CMS .p7s <input type="file" name="signature" accept=".p7s" required></label><button class="btn secondary" name="action" value="verify_signature">Xác minh</button></form>
+                        </details>{% endif %}</td></tr>{% else %}<tr><td colspan="9" class="empty">Chưa có tài liệu.</td></tr>{% endfor %}
                 </tbody>
             </table>
         </div>

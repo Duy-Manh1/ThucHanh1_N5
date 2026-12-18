@@ -15,7 +15,8 @@ import json
 from datetime import date, datetime, time, timedelta
 
 import config
-from services.payroll.payroll_engine import exclude_daily_breaks
+from database.reporting_history import PAYROLL_DEPARTMENT_SOURCE
+from services.attendance.work_schedule import month_start, scheduled_on, weekly_days_at
 
 
 def _to_date(v):
@@ -59,6 +60,8 @@ def summarize_attendance(
     work_weekdays=None,
     scheduled_shifts=None,
     holidays=None,
+    employment_periods=None,
+    weekly_schedule=None,
 ):
     """Tổng hợp công theo ca được phân, lịch tuần cá nhân hoặc lịch mặc định."""
     today = today or date.today()
@@ -67,25 +70,32 @@ def summarize_attendance(
     present, excused, so_muon, phut_tc = set(), set(), 0, 0
     gio_vao_chuan = _hm(_to_time(config.GIO_VAO_CHUAN))
     gio_ra_chuan = _hm(_to_time(config.GIO_RA_CHUAN))
-    work_weekdays = (
-        set(work_weekdays)
-        if work_weekdays is not None
-        else set(range(7)) - set(config.NGAY_NGHI_TUAN)
-    )
+    work_weekdays = set(work_weekdays) if work_weekdays is not None else None
     scheduled_shifts = scheduled_shifts or {}
+    roster_months = {month_start(day) for day in scheduled_shifts}
     holidays = set(holidays or ())
+    employed_days = None
+    if employment_periods is not None:
+        days = (first + timedelta(days=offset) for offset in range((last - first).days + 1))
+        employed_days = {
+            day for day in days if any(
+                start <= day and (end is None or day < end) for start, end in employment_periods
+            )
+        }
 
     for ngay, gio_vao, gio_ra, trang_thai in cham_cong:
         d = _to_date(ngay)
-        if d is None:
+        if d is None or (employed_days is not None and d not in employed_days):
             continue
         if trang_thai == "Nghỉ phép":
             excused.add(d)
             continue
         if trang_thai in ("Nghỉ", "Nghỉ không phép"):
             continue
-        present.add(d)
         tv, tr = _to_time(gio_vao), _to_time(gio_ra)
+        if tv is None and tr is None:
+            continue
+        present.add(d)
         shifts = scheduled_shifts.get(d, ())
         if shifts and tv:
             start_time, grace_minutes = min(
@@ -112,10 +122,10 @@ def summarize_attendance(
     end = last if last < today else today - timedelta(days=1)
     nghi_kp, d = 0, start
     while d <= end:
-        expected_workday = (
-            d in scheduled_shifts if scheduled_shifts else d.weekday() in work_weekdays
-        )
-        if expected_workday and d not in holidays and d not in present and d not in excused:
+        weekdays = weekly_days_at(weekly_schedule, d) if weekly_schedule is not None else work_weekdays
+        expected_workday = scheduled_on(d, scheduled_shifts, weekdays, roster_months)
+        if (expected_workday and (employed_days is None or d in employed_days)
+                and d not in holidays and d not in present and d not in excused):
             nghi_kp += 1
         d += timedelta(days=1)
 
@@ -127,39 +137,22 @@ def summarize_attendance(
     }
 
 
-def summarize_attendance_event_hours(database, year, month):
-    """Return completed event-pair hours by employee for a month, for reconciliation only."""
-    intervals = summarize_attendance_intervals(database, year, month)
-    totals = {}
-    for employee_id, work_intervals in intervals.items():
-        net = exclude_daily_breaks(
-            work_intervals, config.GIO_NGHI_TRUA_BAT_DAU, config.GIO_NGHI_TRUA_KET_THUC
-        )
-        totals[employee_id] = round(
-            sum((end - start).total_seconds() for start, end in net) / 3600, 2
-        )
-    return totals
-
-
 def summarize_attendance_intervals(database, year, month):
     """Return validated in/out intervals by employee for the selected month."""
     first = date(year, month, 1)
     rows = database.query(
         """WITH EffectiveEvents AS (
-               SELECT e.MaNV,e.NgayCong,e.MaSuKien,e.ThoiDiem,e.LoaiSuKien
-               FROM ChamCongSuKien e
+               SELECT e.MaNV,e.NgayCong,e.MaPhanCa,e.MaSuKien,e.ThoiDiem,e.LoaiSuKien
+               FROM ChamCongSuKienHieuLuc e
                JOIN ChamCong c ON c.MaNV=e.MaNV AND c.Ngay=e.NgayCong
                WHERE e.NgayCong>=? AND e.NgayCong<DATEADD(month,1,?)
-                 AND e.LoaiSuKien IN (N'in',N'out')
                  AND c.TrangThai IN (N'Đi làm',N'Đi muộn')
-                 AND e.MaSuKien>ISNULL((SELECT MAX(x.MaSuKien)
-                     FROM ChamCongSuKien x
-                     WHERE x.MaNV=e.MaNV AND x.NgayCong=e.NgayCong
-                       AND x.LoaiSuKien=N'delete'),0)
+                  AND EXISTS(SELECT 1 FROM DotLamViec p WHERE p.MaNV=e.MaNV
+                      AND p.TuNgay<=e.NgayCong AND (p.DenNgay IS NULL OR p.DenNgay>e.NgayCong))
            ), OrderedEvents AS (
                SELECT MaNV,NgayCong,LoaiSuKien,ThoiDiem,
-                   LEAD(LoaiSuKien) OVER(PARTITION BY MaNV,NgayCong ORDER BY MaSuKien) AS NextType,
-                   LEAD(ThoiDiem) OVER(PARTITION BY MaNV,NgayCong ORDER BY MaSuKien) AS NextTime
+                   LEAD(LoaiSuKien) OVER(PARTITION BY MaNV,NgayCong,MaPhanCa ORDER BY ThoiDiem,MaSuKien) AS NextType,
+                   LEAD(ThoiDiem) OVER(PARTITION BY MaNV,NgayCong,MaPhanCa ORDER BY ThoiDiem,MaSuKien) AS NextTime
                FROM EffectiveEvents
            )
            SELECT MaNV,ThoiDiem,NextTime FROM OrderedEvents
@@ -231,20 +224,83 @@ def get_period_status(database, year, month):
     return rows[0][0] if rows else "Nháp"
 
 
-def approve_period(database, year, month, username, reason):
-    if not database.scalar("SELECT COUNT(*) FROM Luong WHERE Thang=? AND Nam=?", (month, year)):
-        raise ValueError("Hãy tính bảng lương trước khi phê duyệt.")
-    database.execute(
-        "SET XACT_ABORT ON; BEGIN TRAN; UPDATE LuongKy SET TrangThai=N'Đã duyệt',DuyetLuc=SYSUTCDATETIME(),DuyetBoi=? WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp' AND TinhLuc IS NOT NULL; IF @@ROWCOUNT<>1 THROW 50001,'Kỳ lương không ở trạng thái nháp.',1; INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien) VALUES(NULL,?,?,N'Phê duyệt kỳ lương',N'Nháp',N'Đã duyệt',?,?); COMMIT;",
-        (username, year, month, month, year, reason, username),
+def _check_payroll_finalization(tx, year, month, required_state):
+    _, rows = tx.query(
+        "SELECT TrangThai,TinhLuc FROM LuongKy WITH (UPDLOCK,HOLDLOCK) WHERE Nam=? AND Thang=?",
+        (year, month),
     )
+    if required_state == "Đã duyệt" and rows and rows[0][0] == required_state and rows[0][1] is None:
+        raise ValueError("Dữ liệu nguồn đã thay đổi. Hãy mở lại kỳ lương, tính lại và phê duyệt trước khi khóa.")
+    if not rows or rows[0][0] != required_state or rows[0][1] is None:
+        if required_state == "Nháp":
+            raise ValueError("Hãy tính lại kỳ lương nháp trước khi phê duyệt.")
+        raise ValueError("Chỉ có thể khóa kỳ lương đã tính và đã duyệt.")
+    ready = tx.scalar("""
+        WITH CurrentPolicy AS (
+            SELECT TOP (1) MaChinhSach FROM PayrollPolicyVersion
+            WHERE TrangThai=N'Đã duyệt' AND NgayHieuLuc<=DATEFROMPARTS(?,?,1)
+            ORDER BY NgayHieuLuc DESC,MaChinhSach DESC
+        )
+        SELECT CASE WHEN EXISTS(SELECT 1 FROM Luong WHERE Nam=? AND Thang=?)
+            AND NOT EXISTS(
+                SELECT 1 FROM Luong l WHERE l.Nam=? AND l.Thang=?
+                AND NOT EXISTS(
+                    SELECT 1 FROM PayrollResultSnapshot s JOIN CurrentPolicy p ON p.MaChinhSach=s.MaChinhSach
+                    WHERE s.MaLuong=l.MaLuong
+                )
+            ) THEN 1 ELSE 0 END
+    """, (year, month, year, month, year, month))
+    if not ready:
+        raise ValueError("Hãy tính lại toàn bộ kỳ bằng chính sách lương đã duyệt trước khi duyệt hoặc khóa.")
+    if tx.scalar("""SELECT COUNT(*) FROM DotLamViec e
+        WHERE e.TuNgay<DATEADD(month,1,DATEFROMPARTS(?,?,1))
+          AND (e.DenNgay IS NULL OR e.DenNgay>DATEFROMPARTS(?,?,1))
+          AND NOT EXISTS(SELECT 1 FROM Luong l WHERE l.MaNV=e.MaNV AND l.Nam=? AND l.Thang=?)""",
+        (year, month, year, month, year, month)):
+        raise ValueError("Kỳ còn thiếu phiếu lương cho nhân viên thuộc kỳ. Hãy tính lại trước khi duyệt hoặc khóa.")
+    if tx.scalar("""SELECT COUNT(*) FROM KPI_Danhgia e
+        WHERE e.TrangThai=N'Đã xác nhận' AND e.TienThuong>0
+          AND e.DenNgay>=DATEFROMPARTS(?,?,1) AND e.DenNgay<DATEADD(month,1,DATEFROMPARTS(?,?,1))
+          AND NOT EXISTS(SELECT 1 FROM PayrollItem p WHERE p.KPIReviewId=e.MaDanhGia
+              AND p.MaNV=e.MaNV AND p.Nam=? AND p.Thang=? AND p.SoTien=e.TienThuong)""",
+        (year, month, year, month, year, month)):
+        raise ValueError("Có thưởng KPI chưa khớp bảng lương. Hãy đối soát tại mục KPI & thưởng trước khi tiếp tục.")
+
+
+def approve_period(database, year, month, username, reason):
+    with database.transaction() as tx:
+        _check_payroll_finalization(tx, year, month, "Nháp")
+        tx.execute(
+            "UPDATE LuongKy SET TrangThai=N'Đã duyệt',DuyetLuc=SYSUTCDATETIME(),DuyetBoi=? WHERE Nam=? AND Thang=?",
+            (username, year, month),
+        )
+        tx.execute(
+            """INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien)
+               VALUES(NULL,?,?,N'Phê duyệt kỳ lương',N'Nháp',N'Đã duyệt',?,?)""",
+            (month, year, reason, username),
+        )
 
 
 def lock_period(database, year, month, username, reason):
-    database.execute(
-        "SET XACT_ABORT ON; BEGIN TRAN; UPDATE LuongKy SET TrangThai=N'Đã khóa',KhoaLuc=SYSUTCDATETIME(),KhoaBoi=? WHERE Nam=? AND Thang=? AND TrangThai=N'Đã duyệt'; IF @@ROWCOUNT<>1 THROW 50002,'Chỉ có thể khóa kỳ lương đã duyệt.',1; INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien) VALUES(NULL,?,?,N'Khóa kỳ lương',N'Đã duyệt',N'Đã khóa',?,?); COMMIT;",
-        (username, year, month, month, year, reason, username),
-    )
+    with database.transaction() as tx:
+        _check_payroll_finalization(tx, year, month, "Đã duyệt")
+        if tx.scalar("""SELECT COUNT(*) FROM PayrollItem p WHERE p.Nam=? AND p.Thang=?
+                     AND NOT EXISTS (SELECT 1 FROM XacNhanKhoanLuong a WHERE a.MaKhoan=p.MaKhoan)""", (year, month)):
+            raise ValueError("Hãy xác nhận các khoản điều chỉnh trong màn hình Đối soát trước khi khóa kỳ.")
+        tx.execute(
+            "UPDATE LuongKy SET TrangThai=N'Đã khóa',KhoaLuc=SYSUTCDATETIME(),KhoaBoi=? WHERE Nam=? AND Thang=?",
+            (username, year, month),
+        )
+        tx.execute(
+            f"""UPDATE l SET MaPBKyLuong=historical_department.MaPB,DaChotPhongBan=1
+                FROM Luong l {PAYROLL_DEPARTMENT_SOURCE} WHERE l.Nam=? AND l.Thang=?""",
+            (year, month),
+        )
+        tx.execute(
+            """INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien)
+               VALUES(NULL,?,?,N'Khóa kỳ lương',N'Đã duyệt',N'Đã khóa',?,?)""",
+            (month, year, reason, username),
+        )
 
 
 def apply_month_rules(
@@ -314,7 +370,7 @@ def apply_month_rules(
                 ],
             ),
             (
-                "UPDATE LuongKy SET TinhLuc=SYSUTCDATETIME(),TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'; IF @@ROWCOUNT<>1 THROW 50005,'Kỳ lương không còn ở trạng thái nháp.',1",
+                "UPDATE LuongKy SET TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'; IF @@ROWCOUNT<>1 THROW 50005,'Kỳ lương không còn ở trạng thái nháp.',1",
                 [(username, year, month)],
             ),
         ]
@@ -323,14 +379,22 @@ def apply_month_rules(
 
 def reopen_period(database, year, month, username, reason):
     database.execute(
-        "SET XACT_ABORT ON; BEGIN TRAN; UPDATE LuongKy SET TrangThai=N'Nháp' WHERE Nam=? AND Thang=? AND TrangThai=N'Đã khóa'; IF @@ROWCOUNT<>1 THROW 50003,'Chỉ có thể mở lại kỳ lương đã khóa.',1; INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien) VALUES(NULL,?,?,N'Mở lại kỳ lương',N'Đã khóa',N'Nháp',?,?); COMMIT;",
-        (year, month, month, year, reason, username),
+        """SET NOCOUNT ON; SET XACT_ABORT ON; BEGIN TRAN;
+        DECLARE @previous TABLE (TrangThai nvarchar(20));
+        UPDATE LuongKy SET TrangThai=N'Nháp',TinhLuc=NULL,TinhBoi=NULL,
+            DuyetLuc=NULL,DuyetBoi=NULL,KhoaLuc=NULL,KhoaBoi=NULL,PhienBan=PhienBan+1
+        OUTPUT deleted.TrangThai INTO @previous
+        WHERE Nam=? AND Thang=? AND TrangThai IN (N'Đã duyệt',N'Đã khóa');
+        IF @@ROWCOUNT<>1 THROW 50003,'Chỉ có thể mở lại kỳ lương đã duyệt hoặc khóa.',1;
+        INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien)
+            SELECT NULL,?,?,N'Mở lại kỳ lương',TrangThai,N'Nháp',?,? FROM @previous;
+        COMMIT;""", (year, month, month, year, reason, username),
     )
 
 
 def touch_period(database, year, month, username):
     database.execute(
-        "UPDATE LuongKy SET TinhLuc=SYSUTCDATETIME(),TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'",
+        "UPDATE LuongKy SET TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'",
         (username, year, month),
     )
 
@@ -341,3 +405,87 @@ def invalidate_period(database, year, month, username):
         "UPDATE LuongKy SET TinhLuc=NULL,TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'",
         (username, year, month),
     )
+
+
+def lock_draft_period(database, year, month):
+    """Hold the period lock until its caller's transaction ends."""
+    row = database.query(
+        "SELECT TrangThai,PhienBan FROM LuongKy WITH (UPDLOCK,HOLDLOCK) WHERE Nam=? AND Thang=?",
+        (year, month),
+    )[1]
+    if not row:
+        database.execute("INSERT INTO LuongKy(Nam,Thang) VALUES(?,?)", (year, month))
+        return 0
+    status, version = row[0]
+    if status != "Nháp":
+        raise ValueError("Kỳ lương đã được duyệt hoặc khóa; không thể thay đổi.")
+    return version
+
+
+def save_payroll_calculation(
+    database, year, month, username, expected_version, updates, inserts, policy, snapshots, *, obsolete=(),
+):
+    with database.transaction() as tx:
+        version = lock_draft_period(tx, year, month)
+        if version != expected_version:
+            raise ValueError("Kỳ lương vừa thay đổi. Hãy tính lại để lấy dữ liệu mới nhất.")
+        if obsolete:
+            tx.execute_batches([(
+                """SET NOCOUNT ON;
+                   DELETE l FROM Luong l
+                   WHERE l.MaNV=? AND l.Nam=? AND l.Thang=?
+                     AND l.LuongDieuChinh IS NULL AND ISNULL(l.ThuongThem,0)=0
+                     AND NOT EXISTS(SELECT 1 FROM PayrollItem i WHERE i.MaNV=l.MaNV AND i.Nam=l.Nam AND i.Thang=l.Thang);
+                   IF @@ROWCOUNT<>1 THROW 50014,'Obsolete payroll line needs reconciliation.',1;
+                   INSERT INTO NhatKyLuong(MaNV,Nam,Thang,HanhDong,LyDo,NguoiThucHien)
+                   VALUES(?,?,?,N'Loại dòng khỏi bản tính',N'Không thuộc đợt làm việc trong kỳ',?);""",
+                [(employee, year, month, employee, year, month, username) for employee in obsolete],
+            )])
+        tx.execute_batches([
+            (
+                """UPDATE Luong SET NgayCong=?,LuongCB=?,PhuCap=?,KhauTru=?,TongLuong=?,
+                   ThuongCC=?,GioTangCa=?,TienTangCa=?,SoLanMuon=?,TruMuon=?,SoNgayNghiKP=?,
+                   TruNghiKP=?,GioGhiNhan=?,ThueTNCN=?,BHXH_NLD=?,BHYT_NLD=?,BHTN_NLD=?,
+                   BHXHDN=?,BHYTDN=?,BHTNDN=?,BH_TNLDBNN_DN=?,LuongThucLinh=?
+                   WHERE MaNV=? AND Thang=? AND Nam=?""",
+                updates,
+            ),
+            (
+                """INSERT INTO Luong(NgayCong,LuongCB,PhuCap,KhauTru,TongLuong,ThuongCC,
+                   GioTangCa,TienTangCa,SoLanMuon,TruMuon,SoNgayNghiKP,TruNghiKP,GioGhiNhan,
+                   ThueTNCN,BHXH_NLD,BHYT_NLD,BHTN_NLD,BHXHDN,BHYTDN,BHTNDN,BH_TNLDBNN_DN,
+                   LuongThucLinh,MaNV,Thang,Nam)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                inserts,
+            ),
+        ])
+        if snapshots:
+            line_ids = dict(tx.query(
+                "SELECT MaNV,MaLuong FROM Luong WHERE Nam=? AND Thang=?", (year, month)
+            )[1])
+            snapshot_rows = []
+            for employee_id, inputs_json, result_json in snapshots:
+                line_id = line_ids[employee_id]
+                values = (policy[0], policy[3], inputs_json, result_json, line_id)
+                snapshot_rows.append((line_id, *values, *values))
+            tx.execute_batches([
+                (
+                    """IF EXISTS(SELECT 1 FROM PayrollResultSnapshot WHERE MaLuong=?)
+                       UPDATE PayrollResultSnapshot SET MaChinhSach=?,QuyTacJson=?,
+                         DuLieuDauVaoJson=?,ChiTietTinhJson=?,TaoLuc=SYSUTCDATETIME() WHERE MaLuong=?
+                       ELSE INSERT INTO PayrollResultSnapshot
+                         (MaChinhSach,QuyTacJson,DuLieuDauVaoJson,ChiTietTinhJson,MaLuong)
+                         VALUES(?,?,?,?,?)""",
+                    snapshot_rows,
+                )
+            ])
+        elif not policy and updates:
+            tx.execute(
+                """DELETE s FROM PayrollResultSnapshot s JOIN Luong l ON l.MaLuong=s.MaLuong
+                   WHERE l.Nam=? AND l.Thang=?""", (year, month),
+            )
+        tx.execute(
+            """UPDATE LuongKy SET TinhLuc=SYSUTCDATETIME(),TinhBoi=?,PhienBan=PhienBan+1
+               WHERE Nam=? AND Thang=?""",
+            (username, year, month),
+        )

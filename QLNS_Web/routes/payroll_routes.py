@@ -19,7 +19,10 @@ from services.payroll.payroll_engine import (
 )
 from utils.decorators import login_required
 from services.common_service import _parse_iso_date, _safe_error, has_permission, payroll_staff
-from services.payroll.payroll_service import (apply_month_rules, approve_period, calculate_payroll, get_period_status, invalidate_period, lock_period, reopen_period, summarize_attendance, summarize_attendance_event_hours, summarize_attendance_intervals, touch_period)
+from services.attendance.attendance_service import today_vietnam
+from services.attendance.leave_service import EFFECTIVE_LEAVE_SQL
+from services.attendance.work_schedule import month_start, next_month, scheduled_on, weekly_days_at, weekly_history
+from services.payroll.payroll_service import (apply_month_rules, approve_period, calculate_payroll, invalidate_period, lock_draft_period, lock_period, reopen_period, save_payroll_calculation, summarize_attendance, summarize_attendance_intervals, touch_period)
 from services.ai.ai_service import AIRateLimitError, AIUnavailableError, call_ai
 
 bp = Blueprint('payroll', __name__)
@@ -138,6 +141,18 @@ def luong():
         return "Tháng hoặc năm không hợp lệ.", 400
     if month not in range(1, 13) or year not in range(2000, 2101):
         return "Tháng hoặc năm không hợp lệ.", 400
+    if request.method == 'POST' and request.form.get('action') == 'calculate' and has_permission('payroll.calculate'):
+        today = today_vietnam()
+        if (year, month) <= (today.year, today.month):
+            # Register the first calculation before reading any of its sources.
+            db.execute("""INSERT INTO LuongKy(Nam,Thang) SELECT ?,? WHERE NOT EXISTS(
+                SELECT 1 FROM LuongKy WITH (UPDLOCK,HOLDLOCK) WHERE Nam=? AND Thang=?)""", (year, month, year, month))
+    period_state = db.query(
+        "SELECT TrangThai,TinhLuc,PhienBan FROM LuongKy WHERE Nam=? AND Thang=?", (year, month)
+    )[1]
+    period_status, period_calculated_at, period_version = (
+        period_state[0] if period_state else ("Nháp", None, 0)
+    )
     saved_rules = db.query(
         "SELECT TyLeThuongCC,HeSoTangCa FROM LuongCauHinhThang WHERE Nam=? AND Thang=?",
         (year, month),
@@ -156,11 +171,6 @@ def luong():
     policy_rows = db.query(
         "SELECT MaChinhSach,Ten,NgayHieuLuc,TrangThai,CanCu,NguoiTao,DuyetLuc FROM PayrollPolicyVersion ORDER BY NgayHieuLuc DESC,MaChinhSach DESC"
     )[1]
-    period_status = get_period_status(db, year, month)
-    period_state_rows = db.query(
-        "SELECT TinhLuc FROM LuongKy WHERE Nam=? AND Thang=?", (year, month)
-    )[1]
-    period_calculated_at = period_state_rows[0][0] if period_state_rows else None
     if request.method == "POST":
         try:
             action = request.form.get("action")
@@ -244,32 +254,45 @@ def luong():
                 )
             elif action == "policy_approve":
                 policy_id = int(request.form.get("MaChinhSach", ""))
-                draft = db.query(
-                    "SELECT QuyTacJson FROM PayrollPolicyVersion WHERE MaChinhSach=? AND TrangThai=N'Nháp'",
-                    (policy_id,),
-                )[1]
-                if not draft:
-                    raise ValueError("Không tìm thấy bản nháp chính sách.")
-                validate_policy(json.loads(draft[0][0]))
-                existing = db.scalar(
-                    "SELECT COUNT(*) FROM PayrollPolicyVersion WHERE NgayHieuLuc=(SELECT NgayHieuLuc FROM PayrollPolicyVersion WHERE MaChinhSach=?) AND TrangThai=N'Đã duyệt'",
-                    (policy_id,),
-                )
-                if existing:
-                    raise ValueError("Đã có chính sách được duyệt cùng ngày hiệu lực.")
                 approval_reason = _payroll_reason()
-                db.execute(
-                    "UPDATE PayrollPolicyVersion SET TrangThai=N'Đã duyệt',NguoiDuyet=?,DuyetLuc=SYSUTCDATETIME() WHERE MaChinhSach=? AND TrangThai=N'Nháp'",
-                    (session["user"]["user"], policy_id),
-                )
-                db.execute(
-                    "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) SELECT NULL,MONTH(NgayHieuLuc),YEAR(NgayHieuLuc),N'Duyệt chính sách lương',CONCAT(N'Mã chính sách ',MaChinhSach,N' · ',Ten),?,? FROM PayrollPolicyVersion WHERE MaChinhSach=?",
-                    (approval_reason, session["user"]["user"], policy_id),
-                )
-                db.execute(
-                    "UPDATE k SET TinhLuc=NULL,TinhBoi=?,PhienBan=PhienBan+1 FROM LuongKy k WHERE (k.Nam*100+k.Thang)>=(SELECT YEAR(NgayHieuLuc)*100+MONTH(NgayHieuLuc) FROM PayrollPolicyVersion WHERE MaChinhSach=?) AND k.TrangThai=N'Nháp' AND EXISTS(SELECT 1 FROM Luong l WHERE l.Nam=k.Nam AND l.Thang=k.Thang)",
-                    (session["user"]["user"], policy_id),
-                )
+                actor = session["user"]["user"]
+                with db.transaction() as tx:
+                    lock = tx.scalar("""DECLARE @result INT;
+                        EXEC @result=sys.sp_getapplock @Resource=N'payroll-policy-approval',
+                            @LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=10000,@DbPrincipal='public';
+                        SELECT @result;""")
+                    if lock is None or lock < 0:
+                        raise ValueError("Đang có yêu cầu duyệt chính sách khác. Hãy thử lại.")
+                    draft = tx.query(
+                        "SELECT Ten,NgayHieuLuc,QuyTacJson FROM PayrollPolicyVersion WHERE MaChinhSach=? AND TrangThai=N'Nháp'",
+                        (policy_id,),
+                    )[1]
+                    if not draft:
+                        raise ValueError("Không tìm thấy bản nháp chính sách.")
+                    name, effective, rules = draft[0]
+                    validate_policy(json.loads(rules))
+                    if tx.scalar("SELECT COUNT(*) FROM PayrollPolicyVersion WHERE NgayHieuLuc=? AND TrangThai=N'Đã duyệt'", (effective,)):
+                        raise ValueError("Đã có chính sách được duyệt cùng ngày hiệu lực.")
+                    next_effective = tx.scalar(
+                        "SELECT MIN(NgayHieuLuc) FROM PayrollPolicyVersion WHERE NgayHieuLuc>? AND TrangThai=N'Đã duyệt'",
+                        (effective,),
+                    )
+                    # Lock periods before writing the policy, in the same order as payroll finalization.
+                    tx.execute("""UPDATE LuongKy SET TinhLuc=NULL,TinhBoi=?,PhienBan=PhienBan+1
+                        WHERE TrangThai IN (N'Nháp',N'Đã duyệt')
+                          AND DATEFROMPARTS(Nam,Thang,1)>=?
+                          AND DATEFROMPARTS(Nam,Thang,1)<COALESCE(CAST(? AS DATE),'99991231')""",
+                        (actor, effective, next_effective),
+                    )
+                    if tx.execute(
+                        "UPDATE PayrollPolicyVersion SET TrangThai=N'Đã duyệt',NguoiDuyet=?,DuyetLuc=SYSUTCDATETIME() WHERE MaChinhSach=? AND TrangThai=N'Nháp'",
+                        (actor, policy_id),
+                    ) != 1:
+                        raise ValueError("Bản nháp chính sách đã thay đổi. Hãy tải lại trang.")
+                    tx.execute("""INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien)
+                        VALUES(NULL,?,?,N'Duyệt chính sách lương',?,?,?)""",
+                        (effective.month, effective.year, f"Mã chính sách {policy_id} · {name}", approval_reason, actor),
+                    )
                 flash(
                     "Đã duyệt chính sách. Chính sách chỉ áp dụng cho kỳ bắt đầu từ ngày hiệu lực.",
                     "success",
@@ -288,52 +311,49 @@ def luong():
                 insurance_base = int(insurance_base) if insurance_base else None
                 if insurance_base is not None and insurance_base < 0:
                     raise ValueError("Lương tính bảo hiểm không được âm.")
-                db.execute(
-                    "IF EXISTS(SELECT 1 FROM PayrollEmployeeTaxProfile WHERE MaNV=? AND TuNgay=?) UPDATE PayrollEmployeeTaxProfile SET LaCuTru=?,NguoiPhuThuoc=?,ThamGiaBaoHiem=?,LuongTinhBaoHiem=?,NguoiCapNhat=? WHERE MaNV=? AND TuNgay=? ELSE INSERT INTO PayrollEmployeeTaxProfile(MaNV,TuNgay,LaCuTru,NguoiPhuThuoc,ThamGiaBaoHiem,LuongTinhBaoHiem,NguoiCapNhat) VALUES(?,?,?,?,?,?,?)",
-                    (
-                        employee_id,
-                        effective,
-                        int(resident_value),
-                        dependents,
-                        int(insurance_value),
-                        insurance_base,
-                        session["user"]["user"],
-                        employee_id,
-                        effective,
-                        employee_id,
-                        effective,
-                        int(resident_value),
-                        dependents,
-                        int(insurance_value),
-                        insurance_base,
-                        session["user"]["user"],
-                    ),
-                )
-                db.execute(
-                    "UPDATE k SET TinhLuc=NULL,TinhBoi=?,PhienBan=PhienBan+1 FROM LuongKy k WHERE (k.Nam*100+k.Thang)>=(YEAR(?)*100+MONTH(?)) AND k.TrangThai=N'Nháp' AND EXISTS(SELECT 1 FROM Luong l WHERE l.MaNV=? AND l.Nam=k.Nam AND l.Thang=k.Thang)",
-                    (session["user"]["user"], effective, effective, employee_id),
-                )
-                db.execute(
-                    "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,N'Cập nhật hồ sơ thuế/bảo hiểm',?,?,?)",
-                    (
-                        employee_id,
-                        month,
-                        year,
-                        json.dumps(
-                            {
-                                "hieu_luc": effective,
-                                "cu_tru": bool(int(resident_value)),
-                                "nguoi_phu_thuoc": dependents,
-                                "tham_gia_bao_hiem": bool(int(insurance_value)),
-                                "luong_tinh_bao_hiem": insurance_base,
-                            },
-                            ensure_ascii=False,
-                            default=str,
+                with db.transaction() as tx:
+                    tx.execute(
+                        "IF EXISTS(SELECT 1 FROM PayrollEmployeeTaxProfile WHERE MaNV=? AND TuNgay=?) UPDATE PayrollEmployeeTaxProfile SET LaCuTru=?,NguoiPhuThuoc=?,ThamGiaBaoHiem=?,LuongTinhBaoHiem=?,NguoiCapNhat=? WHERE MaNV=? AND TuNgay=? ELSE INSERT INTO PayrollEmployeeTaxProfile(MaNV,TuNgay,LaCuTru,NguoiPhuThuoc,ThamGiaBaoHiem,LuongTinhBaoHiem,NguoiCapNhat) VALUES(?,?,?,?,?,?,?)",
+                        (
+                            employee_id,
+                            effective,
+                            int(resident_value),
+                            dependents,
+                            int(insurance_value),
+                            insurance_base,
+                            session["user"]["user"],
+                            employee_id,
+                            effective,
+                            employee_id,
+                            effective,
+                            int(resident_value),
+                            dependents,
+                            int(insurance_value),
+                            insurance_base,
+                            session["user"]["user"],
                         ),
-                        "Cập nhật hồ sơ người lao động",
-                        session["user"]["user"],
-                    ),
-                )
+                    )
+                    tx.execute(
+                        "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,N'Cập nhật hồ sơ thuế/bảo hiểm',?,?,?)",
+                        (
+                            employee_id,
+                            month,
+                            year,
+                            json.dumps(
+                                {
+                                    "hieu_luc": effective,
+                                    "cu_tru": bool(int(resident_value)),
+                                    "nguoi_phu_thuoc": dependents,
+                                    "tham_gia_bao_hiem": bool(int(insurance_value)),
+                                    "luong_tinh_bao_hiem": insurance_base,
+                                },
+                                ensure_ascii=False,
+                                default=str,
+                            ),
+                            "Cập nhật hồ sơ người lao động",
+                            session["user"]["user"],
+                        ),
+                    )
                 flash("Đã lưu hồ sơ thuế/bảo hiểm có hiệu lực theo ngày đã chọn.", "success")
             elif action == "item_add":
                 employee_id = int(request.form.get("MaNV", ""))
@@ -348,75 +368,81 @@ def luong():
                     or len(name) > 120
                 ):
                     raise ValueError("Loại, tên hoặc số tiền khoản lương không hợp lệ.")
-                db.execute(
-                    "INSERT INTO PayrollItem(MaNV,Nam,Thang,Loai,Ten,SoTien,ChiuThue,CanCuBaoHiem,DuocTruThue,LyDo,NguoiTao) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        employee_id,
-                        year,
-                        month,
-                        item_type,
-                        name,
-                        amount,
-                        int(request.form.get("ChiuThue") == "on"),
-                        int(request.form.get("CanCuBaoHiem") == "on"),
-                        int(request.form.get("DuocTruThue") == "on"),
-                        reason,
-                        session["user"]["user"],
-                    ),
-                )
-                db.execute(
-                    "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,N'Thêm khoản lương',?,?,?)",
-                    (
-                        employee_id,
-                        year,
-                        month,
-                        json.dumps(
-                            {
-                                "loai": item_type,
-                                "ten": name,
-                                "so_tien": amount,
-                                "chiu_thue": request.form.get("ChiuThue") == "on",
-                                "can_cu_bao_hiem": request.form.get("CanCuBaoHiem") == "on",
-                                "duoc_tru_thue": request.form.get("DuocTruThue") == "on",
-                            },
-                            ensure_ascii=False,
+                with db.transaction() as tx:
+                    lock_draft_period(tx, year, month)
+                    tx.execute(
+                        "INSERT INTO PayrollItem(MaNV,Nam,Thang,Loai,Ten,SoTien,ChiuThue,CanCuBaoHiem,DuocTruThue,LyDo,NguoiTao) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            employee_id,
+                            year,
+                            month,
+                            item_type,
+                            name,
+                            amount,
+                            int(request.form.get("ChiuThue") == "on"),
+                            int(request.form.get("CanCuBaoHiem") == "on"),
+                            int(request.form.get("DuocTruThue") == "on"),
+                            reason,
+                            session["user"]["user"],
                         ),
-                        reason,
-                        session["user"]["user"],
-                    ),
-                )
-                invalidate_period(db, year, month, session["user"]["user"])
+                    )
+                    tx.execute(
+                        "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,N'Thêm khoản lương',?,?,?)",
+                        (
+                            employee_id,
+                            year,
+                            month,
+                            json.dumps(
+                                {
+                                    "loai": item_type,
+                                    "ten": name,
+                                    "so_tien": amount,
+                                    "chiu_thue": request.form.get("ChiuThue") == "on",
+                                    "can_cu_bao_hiem": request.form.get("CanCuBaoHiem") == "on",
+                                    "duoc_tru_thue": request.form.get("DuocTruThue") == "on",
+                                },
+                                ensure_ascii=False,
+                            ),
+                            reason,
+                            session["user"]["user"],
+                        ),
+                    )
+                    invalidate_period(tx, year, month, session["user"]["user"])
                 flash("Đã thêm khoản lương cho kỳ nháp.", "success")
             elif action == "item_delete":
                 item_id = int(request.form.get("MaKhoan", ""))
                 reason = _payroll_reason()
-                old_item = db.query(
-                    "SELECT MaNV,Loai,Ten,SoTien FROM PayrollItem WHERE MaKhoan=? AND Nam=? AND Thang=?",
-                    (item_id, year, month),
-                )[1]
-                if not old_item:
-                    raise ValueError("Không tìm thấy khoản lương trong kỳ đã chọn.")
-                db.execute(
-                    "DELETE FROM PayrollItem WHERE MaKhoan=? AND Nam=? AND Thang=?",
-                    (item_id, year, month),
-                )
-                employee_id, old_type, old_name, old_amount = old_item[0]
-                db.execute(
-                    "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,LyDo,NguoiThucHien) VALUES(?,?,?,N'Xóa khoản lương',?,?,?)",
-                    (
-                        employee_id,
-                        year,
-                        month,
-                        json.dumps(
-                            {"loai": old_type, "ten": old_name, "so_tien": old_amount},
-                            ensure_ascii=False,
-                            default=str,
+                with db.transaction() as tx:
+                    lock_draft_period(tx, year, month)
+                    old_item = tx.query(
+                        "SELECT MaNV,Loai,Ten,SoTien,KPIReviewId FROM PayrollItem WITH (UPDLOCK,HOLDLOCK) WHERE MaKhoan=? AND Nam=? AND Thang=?",
+                        (item_id, year, month),
+                    )[1]
+                    if not old_item:
+                        raise ValueError("Không tìm thấy khoản lương trong kỳ đã chọn.")
+                    if old_item[0][4] is not None:
+                        raise ValueError("Khoản thưởng KPI phải được thu hồi tại mục KPI & thưởng.")
+                    tx.execute(
+                        "DELETE FROM PayrollItem WHERE MaKhoan=? AND Nam=? AND Thang=?",
+                        (item_id, year, month),
+                    )
+                    employee_id, old_type, old_name, old_amount = old_item[0][:4]
+                    tx.execute(
+                        "INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,LyDo,NguoiThucHien) VALUES(?,?,?,N'Xóa khoản lương',?,?,?)",
+                        (
+                            employee_id,
+                            year,
+                            month,
+                            json.dumps(
+                                {"loai": old_type, "ten": old_name, "so_tien": old_amount},
+                                ensure_ascii=False,
+                                default=str,
+                            ),
+                            reason,
+                            session["user"]["user"],
                         ),
-                        reason,
-                        session["user"]["user"],
-                    ),
-                )
-                invalidate_period(db, year, month, session["user"]["user"])
+                    )
+                    invalidate_period(tx, year, month, session["user"]["user"])
                 flash("Đã xóa khoản lương khỏi kỳ nháp.", "success")
             elif action == "approve":
                 reason = _payroll_reason()
@@ -436,34 +462,36 @@ def luong():
             elif action == "delete":
                 payroll_id = int(request.form.get("id", ""))
                 reason = _payroll_reason()
-                old = db.query(
-                    "SELECT MaNV,LuongCB,ThuongThem,TongLuong FROM Luong WHERE MaLuong=? AND Thang=? AND Nam=?",
-                    (payroll_id, month, year),
-                )[1]
-                if not old:
-                    raise ValueError("Không tìm thấy dòng lương trong kỳ đã chọn.")
-                manv, old_base, old_bonus, old_total = old[0]
-                db.execute(
-                    "SET XACT_ABORT ON; BEGIN TRAN; DELETE FROM Luong WHERE MaLuong=? AND Thang=? AND Nam=?; INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,?,?,?,?,?); COMMIT;",
-                    (
-                        payroll_id,
-                        month,
-                        year,
-                        manv,
-                        month,
-                        year,
-                        "Xóa dòng lương",
-                        json.dumps(
-                            {"LuongCB": old_base, "ThuongThem": old_bonus, "TongLuong": old_total},
-                            ensure_ascii=False,
-                            default=str,
+                with db.transaction() as tx:
+                    lock_draft_period(tx, year, month)
+                    old = tx.query(
+                        "SELECT MaNV,LuongCB,ThuongThem,TongLuong FROM Luong WHERE MaLuong=? AND Thang=? AND Nam=?",
+                        (payroll_id, month, year),
+                    )[1]
+                    if not old:
+                        raise ValueError("Không tìm thấy dòng lương trong kỳ đã chọn.")
+                    manv, old_base, old_bonus, old_total = old[0]
+                    tx.execute(
+                        "DELETE FROM Luong WHERE MaLuong=? AND Thang=? AND Nam=?; INSERT INTO NhatKyLuong(MaNV,Thang,Nam,HanhDong,GiaTriCu,GiaTriMoi,LyDo,NguoiThucHien) VALUES(?,?,?,?,?,?,?,?);",
+                        (
+                            payroll_id,
+                            month,
+                            year,
+                            manv,
+                            month,
+                            year,
+                            "Xóa dòng lương",
+                            json.dumps(
+                                {"LuongCB": old_base, "ThuongThem": old_bonus, "TongLuong": old_total},
+                                ensure_ascii=False,
+                                default=str,
+                            ),
+                            None,
+                            reason,
+                            session["user"]["user"],
                         ),
-                        None,
-                        reason,
-                        session["user"]["user"],
-                    ),
-                )
-                touch_period(db, year, month, session["user"]["user"])
+                    )
+                    invalidate_period(tx, year, month, session["user"]["user"])
                 flash("Đã xóa dòng lương.", "success")
             elif action == "adjust_common":
                 reason = _payroll_reason()
@@ -616,22 +644,29 @@ def luong():
                     "success",
                 )
             elif action == "calculate":
-                today = date.today()
+                today = today_vietnam()
                 if (year, month) > (today.year, today.month):
                     raise ValueError("Chưa thể tính lương cho tháng trong tương lai.")
                 first = date(year, month, 1)
-                last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
-                people = db.query(
-                    "SELECT MaNV,LuongCoBan,NgayVaoLam FROM NhanVien WHERE TrangThai=N'Đang làm'"
-                )[1]
-                rules = json.loads(active_policy[3]) if active_policy else None
+                following = date(year + (month == 12), month % 12 + 1, 1)
+                last = following - timedelta(days=1)
+                people = {}
+                periods_by_employee = {}
+                for manv, salary, started, ended in db.query(
+                    """SELECT n.MaNV,n.LuongCoBan,e.TuNgay,e.DenNgay
+                       FROM DotLamViec e JOIN NhanVien n ON n.MaNV=e.MaNV
+                       WHERE e.TuNgay<? AND (e.DenNgay IS NULL OR e.DenNgay>?)
+                       ORDER BY n.MaNV,e.TuNgay""", (following, first),
+                )[1]:
+                    people[manv] = salary
+                    periods_by_employee.setdefault(manv, []).append((started, ended))
+                rules = active_policy_rules
                 salary_history = {}
-                if rules:
-                    for history_row in db.query(
-                        "SELECT MaNV,TuNgay,DenNgay,LuongCoBan FROM LichSuCongTac WHERE TuNgay<=? AND (DenNgay IS NULL OR DenNgay>=?) ORDER BY MaNV,TuNgay",
-                        (last, first),
-                    )[1]:
-                        salary_history.setdefault(int(history_row[0]), []).append(history_row[1:])
+                for history_row in db.query(
+                    "SELECT MaNV,TuNgay,DenNgay,LuongCoBan FROM LichSuCongTac WHERE TuNgay<=? AND (DenNgay IS NULL OR DenNgay>=?) ORDER BY MaNV,TuNgay",
+                    (last, first),
+                )[1]:
+                    salary_history.setdefault(int(history_row[0]), []).append(history_row[1:])
                 payroll_items_by_employee = {}
                 for item in db.query(
                     "SELECT MaNV,Loai,Ten,SoTien,ChiuThue,CanCuBaoHiem,DuocTruThue FROM PayrollItem WHERE Nam=? AND Thang=? ORDER BY MaKhoan",
@@ -654,12 +689,11 @@ def luong():
                         (first,),
                     )[1]
                     employee_profiles_by_id = {int(r[0]): r[1:] for r in profiles}
-                event_hours_by_employee = summarize_attendance_event_hours(db, year, month)
                 attendance_intervals_by_employee = summarize_attendance_intervals(db, year, month)
                 overtime_by_employee = {}
                 overtime_rows = db.query(
                     "SELECT MaNV,BatDau,KetThuc,SoGioThucTe FROM TangCaYeuCau WHERE TrangThai=N'Đã xác nhận' AND XacNhanLuc IS NOT NULL AND BatDau>=? AND BatDau<?",
-                    (first, date(year + (month == 12), month % 12 + 1, 1)),
+                    (first, following),
                 )[1]
                 for employee_id, start, end, actual_hours in overtime_rows:
                     overtime_by_employee.setdefault(int(employee_id), []).append(
@@ -674,7 +708,7 @@ def luong():
                     cc.setdefault(r[0], []).append(r[1:])
                 leave_reconciliation_by_employee = {}
                 for r in db.query(
-                    "SELECT MaNV,TuNgay,DenNgay,SoNgay,LoaiNghi FROM NghiPhep WHERE TrangThai=N'Đã duyệt' AND TuNgay<=? AND DenNgay>=?",
+                    f"SELECT MaNV,TuNgay,DenNgay,SoNgay,LoaiNghi FROM ({EFFECTIVE_LEAVE_SQL}) effective WHERE TuNgay<=? AND DenNgay>=?",
                     (last, first),
                 )[1]:
                     nghi.setdefault(r[0], []).append(r[1:3])
@@ -687,24 +721,24 @@ def luong():
                         }
                     )
                 shifts_by_employee = {}
+                roster_end = following
+                if any(end.date() >= following for _, _, end, _ in overtime_rows):
+                    roster_end = next_month(following)
                 for employee_id, work_date, start_time, grace in db.query(
                     "SELECT p.MaNV,p.Ngay,COALESCE(p.GioBatDauOverride,c.GioBatDau),c.PhutAnHan FROM PhanCaNhanVien p JOIN CaLamViec c ON c.MaCa=p.MaCa WHERE p.Ngay>=? AND p.Ngay<?",
-                    (first, date(year + (month == 12), month % 12 + 1, 1)),
+                    (first, roster_end),
                 )[1]:
                     shifts_by_employee.setdefault(employee_id, {}).setdefault(work_date, []).append(
                         (start_time, grace)
                     )
-                weekdays_by_employee = {}
-                for employee_id, weekday in db.query("SELECT MaNV,Thu FROM LichLamViecNhanVien")[1]:
-                    weekdays_by_employee.setdefault(employee_id, set()).add(weekday)
+                weekly_by_employee = weekly_history(following)
                 holidays = {
                     row[0]
                     for row in db.query(
                         "SELECT Ngay FROM LichNgayLe WHERE Ngay>=? AND Ngay<?",
                         (
                             first - timedelta(days=1),
-                            date(year + (month == 12), month % 12 + 1, 1)
-                            + timedelta(days=1),
+                            following + timedelta(days=1),
                         ),
                     )[1]
                 }
@@ -715,21 +749,42 @@ def luong():
                         (month, year),
                     )[1]
                 }
+                obsolete = sorted(existing_payroll.keys() - people.keys())
+                manual_obsolete = {
+                    manv for manv in obsolete
+                    if existing_payroll[manv][0] is not None or existing_payroll[manv][1]
+                } | (payroll_items_by_employee.keys() - people.keys())
+                if manual_obsolete:
+                    codes = ", ".join(map(str, sorted(manual_obsolete)))
+                    raise ValueError(f"Nhân viên ngoài kỳ có khoản lương cần đối soát trước khi tính lại. Mã nhân viên: {codes}.")
+                if not people and not obsolete:
+                    raise ValueError("Không có đợt làm việc nào trong kỳ. Hãy kiểm tra ngày vào làm và ngày nghỉ việc.")
                 updates = []
                 inserts = []
                 statutory_snapshots = []
-                for manv, luong_cb, ngay_vao in people:
+                for manv, luong_cb in people.items():
+                    periods = periods_by_employee[manv]
+                    ngay_vao = periods[0][0]
                     previous = existing_payroll.get(manv)
                     salary_override = previous[0] if previous else None
-                    if rules:
-                        effective_salary_rows = salary_history.get(int(manv), [])
-                        if not effective_salary_rows and ngay_vao:
-                            effective_salary_rows = [(ngay_vao, None, luong_cb)]
-                        luong_cb = effective_salary_for_period(
-                            luong_cb, effective_salary_rows, first, last
-                        )
+                    effective_salary_rows = []
+                    for started, ended in periods:
+                        lo = max(first, started)
+                        hi = min(last, ended - timedelta(days=1)) if ended is not None else last
+                        effective_salary_rows.append((lo, hi, luong_cb))
+                        for from_date, until, salary in salary_history.get(manv, []):
+                            overlap_start = max(lo, from_date)
+                            overlap_end = min(hi, until) if until is not None else hi
+                            if overlap_start <= overlap_end:
+                                effective_salary_rows.append((overlap_start, overlap_end, salary))
+                    luong_cb = effective_salary_for_period(
+                        luong_cb, effective_salary_rows, first, last
+                    )
                     if salary_override is not None:
                         luong_cb = salary_override
+                    shifts = shifts_by_employee.get(manv, {})
+                    weekly_schedule = weekly_by_employee.get(manv, ())
+                    roster_months = {month_start(day) for day in shifts}
                     r = summarize_attendance(
                         ngay_vao,
                         cc.get(manv, []),
@@ -737,25 +792,20 @@ def luong():
                         year,
                         month,
                         today,
-                        work_weekdays=weekdays_by_employee.get(manv),
-                        scheduled_shifts=shifts_by_employee.get(manv),
+                        weekly_schedule=weekly_schedule,
+                        scheduled_shifts=shifts,
                         holidays=holidays,
+                        employment_periods=periods,
                     )
-                    next_month = date(year + (month == 12), month % 12 + 1, 1)
-                    r["gio_tang_ca"] = float(
-                        db.scalar(
-                            "SELECT ISNULL(SUM(SoGioThucTe),0) FROM TangCaYeuCau WHERE MaNV=? AND TrangThai=N'Đã xác nhận' AND XacNhanLuc IS NOT NULL AND BatDau>=CAST(? AS DATETIME2) AND BatDau<CAST(? AS DATETIME2)",
-                            (manv, first, next_month),
-                        )
-                        or 0
-                    )
-                    employee_attendance_intervals = attendance_intervals_by_employee.get(
-                        int(manv), []
-                    )
+                    employee_attendance_intervals = attendance_intervals_by_employee.get(int(manv), [])
                     employee_attendance_intervals = exclude_daily_breaks(
                         employee_attendance_intervals,
                         config.GIO_NGHI_TRUA_BAT_DAU,
                         config.GIO_NGHI_TRUA_KET_THUC,
+                    )
+                    event_hours = round(
+                        sum((end - start).total_seconds() for start, end in employee_attendance_intervals) / 3600,
+                        2,
                     )
                     overtime_intervals = resolve_overtime_intervals(
                         overtime_by_employee.get(int(manv), []), employee_attendance_intervals
@@ -770,9 +820,6 @@ def luong():
                         if active_policy_rules
                         else (config.CONG_CHUAN if config.CONG_CHUAN in (22, 26) else 22)
                     )
-                    work_weekdays = weekdays_by_employee.get(manv)
-                    if work_weekdays is None:
-                        work_weekdays = set(range(7)) - set(config.NGAY_NGHI_TUAN)
                     overtime_rates = (
                         active_policy_rules.get("overtime_rates") if active_policy_rules else None
                     )
@@ -785,7 +832,9 @@ def luong():
                             if active_policy_rules
                             else config.GIO_LAM_NGAY
                         ),
-                        work_weekdays=work_weekdays,
+                        is_workday=lambda day: scheduled_on(
+                            day, shifts, weekly_days_at(weekly_schedule, day), roster_months,
+                        ),
                         holidays=holidays,
                         rates=overtime_rates,
                     )
@@ -844,7 +893,7 @@ def luong():
                         late_deduction,
                         r["so_ngay_nghi_kp"],
                         unpaid_deduction,
-                        event_hours_by_employee.get(manv, 0),
+                        event_hours,
                     )
                     additional_items = payroll_items_by_employee.get(int(manv), [])
                     if rules:
@@ -944,9 +993,7 @@ def luong():
                                             {"start": start, "end": end}
                                             for start, end in overtime_intervals
                                         ],
-                                        "event_hours_reconciliation": event_hours_by_employee.get(
-                                            manv, 0
-                                        ),
+                                        "event_hours_reconciliation": event_hours,
                                         "attendance_bonus": attendance_bonus,
                                         "overtime_pay": overtime_pay,
                                         "night_hours": str(night_hours),
@@ -1010,64 +1057,10 @@ def luong():
                         updates.append(vals + (manv, month, year))
                     else:
                         inserts.append(vals + (manv, month, year))
-                db.execute_batches(
-                    [
-                        (
-                            "UPDATE Luong SET NgayCong=?,LuongCB=?,PhuCap=?,KhauTru=?,TongLuong=?,ThuongCC=?,GioTangCa=?,TienTangCa=?,SoLanMuon=?,TruMuon=?,SoNgayNghiKP=?,TruNghiKP=?,GioGhiNhan=?,ThueTNCN=?,BHXH_NLD=?,BHYT_NLD=?,BHTN_NLD=?,BHXHDN=?,BHYTDN=?,BHTNDN=?,BH_TNLDBNN_DN=?,LuongThucLinh=? WHERE MaNV=? AND Thang=? AND Nam=?",
-                            updates,
-                        ),
-                        (
-                            "INSERT INTO Luong(NgayCong,LuongCB,PhuCap,KhauTru,TongLuong,ThuongCC,GioTangCa,TienTangCa,SoLanMuon,TruMuon,SoNgayNghiKP,TruNghiKP,GioGhiNhan,ThueTNCN,BHXH_NLD,BHYT_NLD,BHTN_NLD,BHXHDN,BHYTDN,BHTNDN,BH_TNLDBNN_DN,LuongThucLinh,MaNV,Thang,Nam) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            inserts,
-                        ),
-                        (
-                            "IF NOT EXISTS(SELECT 1 FROM LuongKy WITH(UPDLOCK,HOLDLOCK) WHERE Nam=? AND Thang=?) INSERT INTO LuongKy(Nam,Thang,TrangThai) VALUES(?, ?, N'Nháp'); UPDATE LuongKy SET TinhLuc=SYSUTCDATETIME(),TinhBoi=?,PhienBan=PhienBan+1 WHERE Nam=? AND Thang=? AND TrangThai=N'Nháp'; IF @@ROWCOUNT<>1 THROW 50004,'Kỳ lương không còn ở trạng thái nháp.',1",
-                            [(year, month, year, month, session["user"]["user"], year, month)],
-                        ),
-                    ]
+                save_payroll_calculation(
+                    db, year, month, session["user"]["user"], period_version,
+                    updates, inserts, active_policy, statutory_snapshots, obsolete=obsolete,
                 )
-                if rules and statutory_snapshots:
-                    line_ids = {
-                        int(row[0]): int(row[1])
-                        for row in db.query(
-                            "SELECT MaNV,MaLuong FROM Luong WHERE Nam=? AND Thang=?", (year, month)
-                        )[1]
-                    }
-                    snapshot_batches = []
-                    for employee_id, inputs_json, result_json in statutory_snapshots:
-                        payroll_row_id = line_ids[employee_id]
-                        snapshot_batches.append(
-                            (
-                                payroll_row_id,
-                                active_policy[0],
-                                active_policy[3],
-                                inputs_json,
-                                result_json,
-                            )
-                        )
-                    db.execute_batches(
-                        [
-                            (
-                                "IF EXISTS(SELECT 1 FROM PayrollResultSnapshot WHERE MaLuong=?) UPDATE PayrollResultSnapshot SET MaChinhSach=?,QuyTacJson=?,DuLieuDauVaoJson=?,ChiTietTinhJson=?,TaoLuc=SYSUTCDATETIME() WHERE MaLuong=? ELSE INSERT INTO PayrollResultSnapshot(MaLuong,MaChinhSach,QuyTacJson,DuLieuDauVaoJson,ChiTietTinhJson) VALUES(?,?,?,?,?)",
-                                [
-                                    (
-                                        row[0],
-                                        row[1],
-                                        row[2],
-                                        row[3],
-                                        row[4],
-                                        row[0],
-                                        row[0],
-                                        row[1],
-                                        row[2],
-                                        row[3],
-                                        row[4],
-                                    )
-                                    for row in snapshot_batches
-                                ],
-                            )
-                        ]
-                    )
                 flash(
                     f"Đã tính lương tháng {month}/{year} cho {len(people)} nhân viên."
                     + (
@@ -1156,7 +1149,7 @@ def luong():
             (date(year, month, 1),),
         )[1],
         pay_items=db.query(
-            "SELECT i.MaKhoan,n.HoTen,i.Loai,i.Ten,i.SoTien,i.ChiuThue,i.CanCuBaoHiem,i.DuocTruThue,i.LyDo FROM PayrollItem i JOIN NhanVien n ON n.MaNV=i.MaNV WHERE i.Nam=? AND i.Thang=? ORDER BY n.HoTen,i.MaKhoan",
+            "SELECT i.MaKhoan,n.HoTen,i.Loai,i.Ten,i.SoTien,i.ChiuThue,i.CanCuBaoHiem,i.DuocTruThue,i.LyDo,i.KPIReviewId FROM PayrollItem i JOIN NhanVien n ON n.MaNV=i.MaNV WHERE i.Nam=? AND i.Thang=? ORDER BY n.HoTen,i.MaKhoan",
             (year, month),
         )[1],
         admin=payroll_staff(),
@@ -1174,19 +1167,20 @@ def _payroll_reason():
 def _salary_slip_response(manv, year, month):
     if month not in range(1, 13) or year not in range(2000, 2101):
         return "Tháng hoặc năm không hợp lệ.", 400
-    state = db.query("SELECT TrangThai FROM LuongKy WHERE Nam=? AND Thang=?", (year, month))[1]
-    if not state or state[0][0] != "Đã khóa":
-        return "Phiếu lương chỉ được xem sau khi kỳ lương đã khóa.", 403
-    rows = db.query(
-        "SELECT n.HoTen,n.MaNV,l.Thang,l.Nam,l.NgayCong,l.LuongCB,l.ThuongCC,l.GioTangCa,l.TienTangCa,l.SoLanMuon,l.TruMuon,l.SoNgayNghiKP,l.TruNghiKP,l.ThuongThem,l.TongLuong,l.GioGhiNhan,l.ThueTNCN,l.BHXH_NLD,l.BHYT_NLD,l.BHTN_NLD,l.BHXHDN,l.BHYTDN,l.BHTNDN,l.BH_TNLDBNN_DN,l.LuongThucLinh FROM Luong l JOIN NhanVien n ON n.MaNV=l.MaNV WHERE l.MaNV=? AND l.Thang=? AND l.Nam=?",
-        (manv, month, year),
-    )[1]
-    if not rows:
-        return "Không tìm thấy phiếu lương.", 404
-    snapshot = db.query(
-        "SELECT MaChinhSach,QuyTacJson,DuLieuDauVaoJson,ChiTietTinhJson,TaoLuc FROM PayrollResultSnapshot WHERE MaLuong=(SELECT MaLuong FROM Luong WHERE MaNV=? AND Thang=? AND Nam=?)",
-        (manv, month, year),
-    )[1]
+    with db.transaction() as tx:
+        state = tx.query("SELECT TrangThai FROM LuongKy WITH (HOLDLOCK) WHERE Nam=? AND Thang=?", (year, month))[1]
+        if not state or state[0][0] != "Đã khóa":
+            return "Phiếu lương chỉ được xem sau khi kỳ lương đã khóa.", 403
+        rows = tx.query(
+            "SELECT n.HoTen,n.MaNV,l.Thang,l.Nam,l.NgayCong,l.LuongCB,l.ThuongCC,l.GioTangCa,l.TienTangCa,l.SoLanMuon,l.TruMuon,l.SoNgayNghiKP,l.TruNghiKP,l.ThuongThem,l.TongLuong,l.GioGhiNhan,l.ThueTNCN,l.BHXH_NLD,l.BHYT_NLD,l.BHTN_NLD,l.BHXHDN,l.BHYTDN,l.BHTNDN,l.BH_TNLDBNN_DN,l.LuongThucLinh FROM Luong l JOIN NhanVien n ON n.MaNV=l.MaNV WHERE l.MaNV=? AND l.Thang=? AND l.Nam=?",
+            (manv, month, year),
+        )[1]
+        if not rows:
+            return "Không tìm thấy phiếu lương.", 404
+        snapshot = tx.query(
+            "SELECT MaChinhSach,QuyTacJson,DuLieuDauVaoJson,ChiTietTinhJson,TaoLuc FROM PayrollResultSnapshot WHERE MaLuong=(SELECT MaLuong FROM Luong WHERE MaNV=? AND Thang=? AND Nam=?)",
+            (manv, month, year),
+        )[1]
     calculation_detail = json.loads(snapshot[0][3]) if snapshot else None
     payroll_inputs = json.loads(snapshot[0][2]) if snapshot else None
     taxable_income_display = (
