@@ -1,6 +1,4 @@
-# Danh sách phân công ngày 15/12/2026
-
-Trích tên tệp từ các gói trong QLNS_Web_3_chia_5_nguoi.zip. Danh sách phản ánh kế hoạch phân công, không xác nhận tác giả từng tệp.
+# Danh sách phân công ngày 15/10/2026
 
 ## 01-nen-tang-tai-khoan.zip (78 tệp)
 
