@@ -15,4 +15,4 @@ Nhóm yêu cầu phân tích để xây dựng hệ thống. AI hỗ trợ phác
 
 Các bước demo trên là đề xuất kiểm tra. Nhật ký kiểm thử tự động nằm ở phần 03.
 
-**Ảnh cần bổ sung** · Tìm cuộc trò chuyện “Phân tích chức năng”, chụp câu hỏi và đoạn trả lời về chỉ số báo cáo. Lưu cùng thư mục với tên 01-prompt.png và 02-phan-tich.png.
+
