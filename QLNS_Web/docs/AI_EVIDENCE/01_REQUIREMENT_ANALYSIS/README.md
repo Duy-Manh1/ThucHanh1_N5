@@ -1,7 +1,6 @@
 # 01. Khảo sát và phân tích yêu cầu hệ thống quản lý nhân sự
 
 **Mốc khảo sát theo tài liệu nhóm** · 17/09/2026  
-**Rà soát phạm vi cùng ChatGPT** · 22/12/2026
 
 ## Mục tiêu và đối tượng sử dụng
 
@@ -43,9 +42,6 @@ Phạm vi dựa trên [bản đồ chức năng](../../CAPABILITY_MAP.md). Dashb
 - **Dữ liệu cá nhân** — chỉ dùng dữ liệu giả lập khi gọi AI bên ngoài. Không đưa khóa API, ảnh khuôn mặt thật hoặc phiếu lương thật vào minh chứng.
 - **Khả năng phục hồi** — kiểm tra việc sao lưu và khôi phục trên cơ sở dữ liệu thử nghiệm theo [hướng dẫn của nhóm](../../BACKUP_RESTORE.md).
 
-## Minh chứng sử dụng AI
-
-Trong lần rà soát ngày 22/12/2026, nhóm yêu cầu mở rộng phần khảo sát cho đủ 9 chức năng. ChatGPT đối chiếu tài liệu với mã nguồn và đề xuất tiêu chí kiểm tra cho từng chức năng. Nhóm có thể ghi kết quả thực tế vào [kế hoạch kiểm thử tích hợp](../../INTEGRATION_TEST_PLAN.md) sau khi chạy thử.
 
 ### Ví dụ trao đổi về chức năng 9
 
