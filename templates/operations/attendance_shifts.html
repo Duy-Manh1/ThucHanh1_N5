@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}Chấm công theo ca{% endblock %}
+{% block content %}
+<div class="page-heading"><div><h1>Chấm công theo ca</h1><p>Đối chiếu lượt vào, ra theo từng ca đã phân.</p></div><a class="btn secondary" href="{{ url_for('attendance.chamcong') }}">Chấm công theo ngày</a></div>
+<form class="filter-form" method="get"><label>Tháng <input name="period" type="month" value="{{ first.strftime('%Y-%m') }}" required></label><button class="btn primary">Áp dụng</button></form>
+<section class="panel"><div class="table-wrap"><table><thead><tr><th>Nhân viên</th><th>Ngày ca</th><th>Ca</th><th>Giờ ca</th><th>Vào đầu tiên</th><th>Ra cuối cùng</th><th>Lượt vào / ra</th><th>Phút muộn</th><th>Phút về sớm</th><th>Đối soát</th></tr></thead><tbody>
+{% for key, name, day, shift, start, end, entered, exited, checks_in, checks_out, late, early in rows %}<tr id="shift-{{ key }}"><td>{{ name }}</td><td>{{ day.strftime('%d/%m/%Y') }}</td><td>{{ shift }}</td><td>{{ start.strftime('%H:%M') }}–{{ end.strftime('%H:%M') }}{% if end < start %} (+1 ngày){% endif %}</td><td>{{ entered.strftime('%d/%m %H:%M') if entered else '—' }}</td><td>{{ exited.strftime('%d/%m %H:%M') if exited else '—' }}</td><td>{{ checks_in }} / {{ checks_out }}</td><td>{{ late if late is not none else '—' }}</td><td>{{ early if early is not none else '—' }}</td><td><span class="status-tag {{ 'status-error' if checks_in != checks_out else ('status-success' if checks_in else '') }}">{{ 'Chưa có lượt gắn ca' if not checks_in and not checks_out else ('Đủ lượt' if checks_in == checks_out else 'Thiếu lượt') }}</span></td></tr>
+{% else %}<tr><td colspan="10">Chưa có phân ca trong tháng.</td></tr>{% endfor %}</tbody></table></div></section>
+{% endblock %}
