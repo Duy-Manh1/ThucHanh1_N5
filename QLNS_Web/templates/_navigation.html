@@ -85,7 +85,8 @@
         {% if has_permission('contracts.view') %}
             {% call group('contracts', 'Hợp đồng', '▤', request.path.startswith('/hopdong')) %}
                 {{ link(url_for('departments.module', key='hopdong'), '▤', 'Quản lý hợp đồng', endpoint == 'contracts.vong_doi') }}
-                {% if session.get('user', {}).get('role') in ['NhanSuKeToan','HR_ACCOUNTANT','HR'] %}{{ link(url_for('contracts.soan'), '✎', 'Soạn hợp đồng', endpoint == 'contracts.soan') }}{% endif %}
+                {% if has_permission('contracts.create') %}{{ link(url_for('contracts.soan'), '✎', 'Soạn hợp đồng', endpoint == 'contracts.soan') }}{% endif %}
+                {% if employee_id %}{{ link(url_for('contracts.cua_toi'), '▧', 'Hợp đồng của tôi') }}{% endif %}
             {% endcall %}
         {% elif employee_id %}
             {{ link(url_for('contracts.cua_toi'), '▤', 'Hợp đồng của tôi') }}
