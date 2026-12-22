@@ -1,8 +1,7 @@
 # 03. Tích hợp mã và kiểm thử
 
-**Trao đổi ngày 18/12/2026**
+**Trao đổi ngày 15/12/2026**
 
-> tôi đã đẩy lại đánh giá dự án cho tôi
 
 Trong lần rà soát trước, AI phát hiện thiếu mô-đun khi nhập mã và chuẩn bị gói bổ sung 27 tệp. Nhóm đã đẩy lại mã. Có thể xem [thay đổi trên GitHub](https://github.com/Duy-Manh1/ThucHanh1_N5/compare/25242ac...2225f3e) và [PR 17](https://github.com/Duy-Manh1/ThucHanh1_N5/pull/17). Hai tệp có thể dùng để minh họa là [payroll_sources.py](https://github.com/Duy-Manh1/ThucHanh1_N5/blob/cf556b5923673331de8e9cf5c81943ac75d67305/QLNS_Web/database/payroll_sources.py) và [module_listing.py](https://github.com/Duy-Manh1/ThucHanh1_N5/blob/cf556b5923673331de8e9cf5c81943ac75d67305/QLNS_Web/services/module_listing.py).
 
