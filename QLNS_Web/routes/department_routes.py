@@ -87,11 +87,6 @@ def module(key):
     can_export = bool(
         module_permission(key, "export") and has_permission(module_permission(key, "export"))
     )
-    if key == "hopdong" and session.get("user", {}).get("role") not in {
-        "NhanSuKeToan", "HR_ACCOUNTANT", "HR"
-    }:
-        can_manage = False
-        can_export = False
     if edit_id and not can_manage:
         return "Bạn không có quyền sửa dữ liệu này.", 403
     employee_source_key = secrets.token_urlsafe(32) if key == "nhanvien" and not edit_id else None
@@ -531,7 +526,7 @@ def module(key):
     if key == "hopdong":
         try:
             contract_documents = db.query(
-                "SELECT t.MaTep,n.HoTen,h.MaHD,t.TenTep,t.DinhDang,t.LoaiTaiLieu,t.PhienBan,t.TrangThai,t.NgayTao FROM TepHopDong t JOIN HopDong h ON h.MaHD=t.MaHD JOIN NhanVien n ON n.MaNV=h.MaNV ORDER BY t.MaTep DESC"
+                "SELECT t.MaTep,n.HoTen,h.MaHD,t.TenTep,t.DinhDang,t.LoaiTaiLieu,t.PhienBan,t.TrangThai,t.NgayTao,h.MaNV FROM TepHopDong t JOIN HopDong h ON h.MaHD=t.MaHD JOIN NhanVien n ON n.MaNV=h.MaNV ORDER BY t.MaTep DESC"
             )[1]
         except Exception as e:
             flash(_safe_error(e, "Không tải được tệp hợp đồng đã lưu."), "error")
