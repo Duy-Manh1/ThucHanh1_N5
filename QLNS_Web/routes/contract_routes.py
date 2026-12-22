@@ -203,8 +203,7 @@ def _is_hr_accountant(user=None):
 
 
 def _is_hr_user(user=None):
-    role = (user or session.get("user") or {}).get("role")
-    return role in {"NhanSuKeToan", "HR_ACCOUNTANT", "HR"}
+    return role_can((user or session.get("user") or {}).get("role"), "contracts.create")
 
 
 def _contract_history(tx, mahd, action, old_status, new_status, detail=""):
@@ -1379,9 +1378,10 @@ def _extract_contract_text(filename, data):
 @bp.route("/hopdong/mau", methods=["POST"])
 @admin_required
 def mau_hop_dong():
-    if not _is_hr_user():
-        return "Chỉ tài khoản nhân sự được quản lý mẫu hợp đồng.", 403
     action = request.form.get("action", "upload")
+    required_permission = "contracts.delete" if action == "delete" else "contracts.create"
+    if not role_can(session["user"].get("role"), required_permission):
+        return "Tài khoản này không có quyền thực hiện thao tác với mẫu hợp đồng.", 403
     try:
         if action == "delete":
             ma_mau = request.form.get("MaMau", type=int)
@@ -1439,7 +1439,7 @@ def _default_so_hd(c):
 
 def _contract_list():
     return db.query(
-        "SELECT h.MaHD,n.HoTen,h.LoaiHD,h.NgayBatDau FROM HopDong h JOIN NhanVien n ON n.MaNV=h.MaNV ORDER BY h.MaHD DESC"
+        "SELECT h.MaHD,n.HoTen,h.LoaiHD,h.NgayBatDau FROM HopDong h JOIN NhanVien n ON n.MaNV=h.MaNV WHERE h.TrangThai=N'Bản nháp' ORDER BY h.MaHD DESC"
     )[1]
 
 
@@ -1500,20 +1500,14 @@ def load_new_contract(f):
 @login_required
 def tai_tep_hop_dong(ma_tep):
     user = session["user"]
-    if role_can(user.get("role"), "contracts.view"):
-        rows = db.query(
-            "SELECT t.TenTep,t.DinhDang,t.TepData,t.LoaiTaiLieu,t.TrangThai,h.MaNV FROM TepHopDong t JOIN HopDong h ON h.MaHD=t.MaHD WHERE t.MaTep=?",
-            (ma_tep,),
-        )[1]
-    else:
-        rows = db.query(
-            """SELECT t.TenTep,t.DinhDang,t.TepData,t.LoaiTaiLieu,t.TrangThai,h.MaNV
-               FROM TepHopDong t JOIN HopDong h ON h.MaHD=t.MaHD
-               WHERE t.MaTep=? AND h.MaNV=? AND ((t.TrangThai=N'Đã ký'
-                 AND t.LoaiTaiLieu IN (N'Bản chính thức đã ký',N'Phụ lục',N'Quyết định thay đổi lương',N'Quyết định thay đổi chức vụ'))
-                 OR (t.TrangThai=N'Đã duyệt' AND t.LoaiTaiLieu=N'Bản nháp AI'))""",
-            (ma_tep, user.get("manv") or -1),
-        )[1]
+    rows = db.query(
+        """SELECT t.TenTep,t.DinhDang,t.TepData,t.LoaiTaiLieu,t.TrangThai,h.MaNV
+           FROM TepHopDong t JOIN HopDong h ON h.MaHD=t.MaHD
+           WHERE t.MaTep=? AND h.MaNV=? AND ((t.TrangThai=N'Đã ký'
+             AND t.LoaiTaiLieu IN (N'Bản chính thức đã ký',N'Phụ lục',N'Quyết định thay đổi lương',N'Quyết định thay đổi chức vụ'))
+             OR (t.TrangThai=N'Đã duyệt' AND t.LoaiTaiLieu=N'Bản nháp AI'))""",
+        (ma_tep, user.get("manv") or -1),
+    )[1]
     if not rows:
         return "Không tìm thấy tệp hợp đồng.", 404
     filename, file_format, data, document_type, document_status, employee_id = rows[0]
@@ -1527,9 +1521,7 @@ def tai_tep_hop_dong(ma_tep):
     employee_document_available = (
         document_type == "Bản nháp AI" and document_status == "Đã duyệt"
     ) or (document_type in employee_official_types[1:] and document_status == "Đã ký")
-    if not role_can(user.get("role"), "contracts.view") and (
-        str(user.get("manv") or "") != str(employee_id) or not employee_document_available
-    ):
+    if str(user.get("manv") or "") != str(employee_id) or not employee_document_available:
         return "Bạn không có quyền xem tài liệu này.", 403
     sensitive_audit.record(employee_id, "HopDong", "download", user["user"])
     mimetype = (
@@ -1552,8 +1544,6 @@ def tai_tep_hop_dong(ma_tep):
 @login_required
 def cua_toi():
     user = session["user"]
-    if role_can(user.get("role"), "contracts.view"):
-        return redirect(url_for("departments.module", key="hopdong"))
     manv = int(user.get("manv") or 0)
     if not manv:
         return "Tài khoản chưa được gắn với hồ sơ nhân viên.", 403
@@ -1642,7 +1632,7 @@ def _update_contract_lifecycle(tx, mahd):
             "gui_duyet",
             old_status,
             new_status,
-            "Chuyển bản nháp sang chờ HR/pháp chế duyệt.",
+            "Chuyển bản nháp sang chờ quản trị viên phê duyệt.",
         )
         return "Đã gửi bản hợp đồng để HR/pháp chế kiểm tra."
     elif action == "approve":
@@ -1673,9 +1663,9 @@ def _update_contract_lifecycle(tx, mahd):
         new_status = "Đã duyệt" if old_status == "Chờ duyệt" else old_status
         _contract_history(
             tx,
-            mahd, "duyet", old_status, new_status, "HR/pháp chế duyệt bản nháp."
+            mahd, "duyet", old_status, new_status, "Quản trị viên duyệt bản nháp."
         )
-        return "Đã duyệt bản nháp. Nhân viên và đại diện HR/kế toán có thể ký bằng tài khoản riêng."
+        return "Đã duyệt bản nháp. Người lao động và đại diện nhân sự/kế toán có thể ký bằng tài khoản riêng."
     elif action == "return_draft":
         pending_doc = tx.query(
             "SELECT TOP 1 MaTep FROM TepHopDong WHERE MaHD=? AND LoaiTaiLieu=N'Bản nháp AI' AND TrangThai=N'Chờ duyệt' ORDER BY PhienBan DESC",
@@ -1828,11 +1818,9 @@ def _save_online_signature(tx, mahd, encoded_signature):
     if not row:
         raise ValueError("Không tìm thấy hợp đồng.")
     employee_id, status, start, end = row[0]
-    if user.get("role") in {"NhanVien", "QuanLy", "EMPLOYEE"}:
-        if str(user.get("manv") or "") != str(employee_id):
-            raise ValueError("Nhân viên chỉ được ký hợp đồng của chính mình.")
+    if str(user.get("manv") or "") == str(employee_id):
         side = "employee"
-    elif _is_hr_accountant(user):
+    elif role_can(user.get("role"), "contracts.sign_employer"):
         side = "employer"
     else:
         raise ValueError("Tài khoản này chỉ có quyền xem hợp đồng.")
@@ -1930,8 +1918,10 @@ def vong_doi(mahd):
     sync_contract_statuses()
     user = session["user"]
     is_employee = user.get("role") in {"NhanVien", "QuanLy", "EMPLOYEE"}
-    can_manage = _is_hr_user(user)
-    can_sign_employer = _is_hr_accountant(user)
+    can_manage = role_can(user.get("role"), "contracts.edit")
+    can_approve = role_can(user.get("role"), "contracts.approve")
+    can_renew = role_can(user.get("role"), "contracts.renew")
+    can_sign_employer = role_can(user.get("role"), "contracts.sign_employer")
     if is_employee and not user.get("manv"):
         return "Tài khoản chưa được gắn với hồ sơ nhân viên.", 403
     if not is_employee and not role_can(user.get("role"), "contracts.view"):
@@ -1944,11 +1934,18 @@ def vong_doi(mahd):
                     contract_owner = tx.scalar("SELECT MaNV FROM HopDong WHERE MaHD=?", (mahd,))
                     if is_employee and str(contract_owner or "") != str(user.get("manv") or ""):
                         raise ValueError("Nhân viên chỉ được ký hợp đồng của chính mình.")
-                    if not (is_employee or can_sign_employer):
+                    can_sign_own_contract = str(contract_owner or "") == str(user.get("manv") or "")
+                    if not (can_sign_own_contract or can_sign_employer):
                         raise ValueError("Tài khoản này chỉ có quyền xem hợp đồng.")
                     message = _save_online_signature(tx, mahd, request.form.get("signature_data", ""))
                 else:
-                    if not can_manage:
+                    if action in ("approve", "return_draft"):
+                        if not can_approve:
+                            raise ValueError("Tài khoản này không có quyền phê duyệt hợp đồng.")
+                    elif action == "renew":
+                        if not can_renew:
+                            raise ValueError("Chỉ nhân sự/kế toán được gia hạn hợp đồng.")
+                    elif not can_manage:
                         raise ValueError("Tài khoản này chỉ có quyền xem hợp đồng.")
                     message = _update_contract_lifecycle(tx, mahd)
             flash(message, "success")
@@ -1967,7 +1964,7 @@ def vong_doi(mahd):
         return "Bạn chỉ được xem hợp đồng của chính mình.", 403
     sensitive_audit.record(contract[0][1], "HopDong", "view", session["user"]["user"])
     document_sql = """SELECT t.MaTep,TenTep,DinhDang,LoaiTaiLieu,TrangThai,PhienBan,NguoiTao,NgayTao,NguoiDuyet,NgayDuyet,NgayKy,GhiChu,
-           v.XacMinhLuc,v.NguoiXacMinh,v.ChungThu,v.MaBam FROM TepHopDong t
+           v.XacMinhLuc,v.NguoiXacMinh,v.ChungThu,v.MaBam,t.NoiDung FROM TepHopDong t
            LEFT JOIN XacMinhTepHopDong v ON v.MaTep=t.MaTep WHERE t.MaHD=?"""
     history_sql = "SELECT HanhDong,TrangThaiCu,TrangThaiMoi,ChiTiet,NguoiThucHien,TaoLuc FROM LichSuHopDong WHERE MaHD=?"
     if is_employee:
@@ -1999,8 +1996,20 @@ def vong_doi(mahd):
         has_pending_document="Chờ duyệt" in document_states,
         has_approved_document="Đã duyệt" in document_states,
         can_manage_contract=can_manage,
-        can_sign_employee=is_employee and bool(approved_doc) and "employee" not in signed_sides,
-        can_sign_employer=can_sign_employer and bool(approved_doc) and "employer" not in signed_sides,
+        can_approve_contract=can_approve,
+        can_renew_contract=can_renew,
+        own_employee_id=user.get("manv"),
+        can_sign_employee=(
+            str(user.get("manv") or "") == str(contract[0][1])
+            and bool(approved_doc)
+            and "employee" not in signed_sides
+        ),
+        can_sign_employer=(
+            can_sign_employer
+            and str(user.get("manv") or "") != str(contract[0][1])
+            and bool(approved_doc)
+            and "employer" not in signed_sides
+        ),
         signature_status=signatures,
         employee_view=is_employee,
     )
@@ -2010,7 +2019,7 @@ def vong_doi(mahd):
 @bp.route("/hopdong/soan/<int:mahd>", methods=["GET", "POST"])
 @admin_required
 def soan(mahd=None):
-    if not _is_hr_user():
+    if not role_can(session["user"].get("role"), "contracts.create"):
         return "Chỉ tài khoản nhân sự được tạo hoặc sửa hợp đồng.", 403
     ctx = dict(
         ai_on=_ai_available(),
@@ -2043,11 +2052,13 @@ def soan(mahd=None):
         ctx["selected_template_id"] = request.args.get("mau", "")
         mahd = mahd or request.args.get("mahd", type=int)
         if mahd:
-            c = load_contract(mahd)
+            c = load_contract(mahd) if db.scalar(
+                "SELECT COUNT(*) FROM HopDong WHERE MaHD=? AND TrangThai=N'Bản nháp'", (mahd,)
+            ) else None
             if c:
                 ctx.update(c=c, so_hd=_default_so_hd(c))
             else:
-                flash("Không tìm thấy hợp đồng.", "error")
+                flash("Chỉ hợp đồng nháp mới được mở để chỉnh sửa.", "error")
         else:
             ctx["mode"] = "moi"  # mặc định soạn mới; chọn "Hợp đồng đã có" khi cần
             if request.args.get("manv"):
@@ -2063,7 +2074,13 @@ def soan(mahd=None):
         c, err = load_new_contract(f)
     else:
         mahd = f.get("MaHD", type=int) or mahd
-        c = load_contract(mahd) if mahd else None
+        c = (
+            load_contract(mahd)
+            if mahd and db.scalar(
+                "SELECT COUNT(*) FROM HopDong WHERE MaHD=? AND TrangThai=N'Bản nháp'", (mahd,)
+            )
+            else None
+        )
         err = None if c else "Vui lòng chọn hợp đồng cần soạn."
     if err:
         flash(err, "error")
@@ -2223,7 +2240,7 @@ def soan(mahd=None):
 @bp.route("/hopdong/ai-test")
 @admin_required
 def ai_test():
-    if not _is_hr_user():
+    if not role_can(session["user"].get("role"), "contracts.create"):
         return "Chỉ tài khoản nhân sự được kiểm tra AI hợp đồng.", 403
     ok, msg = test_connection()
     flash(msg, "success" if ok else "error")
