@@ -18,6 +18,6 @@
 <section class="panel"><div class="panel-head"><div><h2>Khoản điều chỉnh</h2><p>Xác nhận từng khoản trước khi khóa kỳ.</p></div></div>
 <div class="table-wrap"><table><thead><tr><th>Nhân viên</th><th>Khoản</th><th>Số tiền</th><th>Xác nhận</th></tr></thead><tbody>
 {% for key, name, label, amount, reviewer in items %}<tr><td>{{ name }}</td><td>{{ label }}</td><td>{{ '{:,.0f}'.format(amount) }} đ</td><td>
-{% if reviewer %}{{ reviewer }}{% elif has_permission('payroll.approve') and status != 'Đã khóa' %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="period" value="{{ first.strftime('%Y-%m') }}"><button class="btn secondary" name="item" value="{{ key }}">Xác nhận</button></form>{% else %}Chưa xác nhận{% endif %}
+{% if reviewer %}{{ reviewer }}{% elif has_permission('payroll.reconcile') and status != 'Đã khóa' %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="period" value="{{ first.strftime('%Y-%m') }}"><button class="btn secondary" name="item" value="{{ key }}">Xác nhận</button></form>{% else %}Chưa xác nhận{% endif %}
 </td></tr>{% else %}<tr><td colspan="4">Kỳ này không có khoản điều chỉnh.</td></tr>{% endfor %}</tbody></table></div></section>
 {% endblock %}
