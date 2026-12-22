@@ -1,10 +1,10 @@
 # 01. Khảo sát và phân tích yêu cầu báo cáo
 
-**Trao đổi ngày 30/11/2026**
+**Khảo sát ngày 30/11/2026** theo [nhật ký ban đầu](https://github.com/Duy-Manh1/ThucHanh1_N5/blob/1ee0d05/QLNS_Web/docs/docs/AI_EVIDENCE/README.md). Câu hỏi dưới đây được gửi ngày 01/12/2026 theo lịch sử hội thoại.
 
 > Báo cáo, thống kê Quỹ lương, tỷ lệ nghỉ việc, chuyên cần; xuất Excel/PDF
 
-Nhóm yêu cầu phân tích để xây dựng hệ thống. AI hỗ trợ phác thảo cách hiển thị báo cáo. Bảng dưới đây đối chiếu yêu cầu với phiên bản ngày 10/12.
+Nhóm yêu cầu phân tích để xây dựng hệ thống. AI hỗ trợ phác thảo cách hiển thị báo cáo. Bảng dưới đây đối chiếu yêu cầu với phiên bản [cf556b5 ngày 18/12/2026](https://github.com/Duy-Manh1/ThucHanh1_N5/commit/cf556b5).
 
 | Yêu cầu | Dấu vết trong mã | Cách nhóm có thể kiểm tra khi demo |
 |---|---|---|
