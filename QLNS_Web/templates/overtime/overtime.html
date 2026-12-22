@@ -9,6 +9,7 @@
         </div>
         <a class="btn secondary" href="{{ url_for('attendance.workforce_shifts') }}">Lịch ca</a>
     </div>
+    {% if can_request %}
     <div class="panel form-panel">
         <div class="panel-head">
             <div>
@@ -22,7 +23,6 @@
                                                      name="action"
                                                      value="request">
             <div class="form-grid">
-                {% if admin %}<div class="field"><label>Nhân viên</label><select name="MaNV" required><option value="">-- Chọn --</option>{% for person in people %}<option value="{{ person[0] }}">{{ person[1] }}</option>{% endfor %}</select></div>{% endif %}
                 <div class="field">
                     <label>Bắt đầu</label><input type="datetime-local"
                                                  name="BatDau"
@@ -41,6 +41,7 @@
             </div>
         </form>
     </div>
+    {% endif %}
     <div class="panel">
         <div class="panel-head">
             <div>
