@@ -33,7 +33,7 @@
     <div class="data-form">
         {% if period_status == "Nháp" and not active_policy %}
             <p>Cần phê duyệt chính sách lương có hiệu lực và tính lại đầy đủ trước khi duyệt hoặc khóa kỳ.</p>
-        {% elif period_status == "Nháp" and has_payroll and period_calculated_at %}
+        {% elif period_status == "Nháp" and has_payroll and period_calculated_at and has_permission("payroll.approve") %}
             <form method="post" class="salary-workflow-form">
                 <input type="hidden" name="action" value="approve">
                 <input type="hidden" name="month" value="{{ month }}">
@@ -46,13 +46,15 @@
                 </div>
                 <button class="btn secondary" type="submit">Phê duyệt kỳ lương</button>
             </form>
-        {% elif period_status == "Nháp" and has_payroll %}
+        {% elif period_status == "Nháp" and has_payroll and not period_calculated_at %}
             <p>Nguồn công, hồ sơ hoặc khoản lương đã thay đổi; cần tính lại trước khi phê duyệt.</p>
+        {% elif period_status == "Nháp" and has_payroll %}
+            <p>Bảng lương đã tính xong và đang chờ quản trị viên phê duyệt.</p>
         {% elif period_status == "Nháp" %}
             <p>Hãy tính bảng lương trước khi gửi phê duyệt.</p>
         {% elif period_status == "Đã duyệt" and not period_calculated_at %}
             <p>Dữ liệu nguồn đã thay đổi. Hãy mở lại kỳ lương, tính lại và phê duyệt trước khi khóa.</p>
-        {% elif period_status == "Đã duyệt" %}
+        {% elif period_status == "Đã duyệt" and has_permission("payroll.lock") %}
             <form method="post" class="salary-workflow-form">
                 <input type="hidden" name="action" value="lock">
                 <input type="hidden" name="month" value="{{ month }}">
@@ -65,6 +67,8 @@
                 </div>
                 <button class="btn primary" type="submit">Khóa kỳ lương</button>
             </form>
+        {% elif period_status == "Đã duyệt" %}
+            <p>Bảng lương đã được duyệt và đang chờ quản trị viên khóa kỳ.</p>
         {% elif period_status == "Đã khóa" %}
             <p>Kỳ lương đã khóa. Có thể xem và xuất phiếu lương.</p>
         {% endif %}
@@ -93,7 +97,7 @@
             <p>Mức thưởng chuyên cần: {{ '%.2f'|format(attendance_bonus_percent) }}% lương cơ bản khi đủ {{ cfg.CHUYEN_CAN_SO_NGAY }} ngày công. Tăng ca/ngày đêm dùng mức riêng theo loại ngày trong công thức lương.</p>
         </div>
     </div>
-    {% if period_status == "Nháp" and not active_policy %}
+    {% if can_edit and period_status == "Nháp" and not active_policy %}
         <form method="post"
               class="data-form"
               onsubmit="return confirm('Áp dụng mức thưởng chuyên cần cho toàn bộ nhân viên tháng {{ month }}/{{ year }}?')">
@@ -136,7 +140,7 @@
             {% endif %}
         </div>
     </div>
-    {% if admin %}
+    {% if can_edit %}
         <section class="ai-rule-translator" aria-labelledby="ai-rule-title">
             <h3 id="ai-rule-title">AI diễn giải quy tắc lương</h3>
             <p>Nhập quy tắc bằng ngôn ngữ tự nhiên. AI chỉ tạo JSON dự thảo; không tính lương và không lưu chính sách.</p>
@@ -195,7 +199,7 @@
             </thead>
             <tbody>
                 {% for policy in policy_rows %}<tr><td>{{ policy[0] }}</td><td>{{ policy[1] }}</td><td>{{ policy[2] }}</td><td>{{ policy[3] }}</td><td>{{ policy[4] }}</td><td>
-                    {% if admin and policy[3] == "Nháp" %}<form method="post"><input type="hidden" name="action" value="policy_approve"><input type="hidden" name="MaChinhSach" value="{{ policy[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do duyệt"><button class="btn secondary" type="submit">Duyệt</button></form>{% else %}—{% endif %}
+                    {% if can_approve_policy and policy[3] == "Nháp" %}<form method="post"><input type="hidden" name="action" value="policy_approve"><input type="hidden" name="MaChinhSach" value="{{ policy[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do duyệt"><button class="btn secondary" type="submit">Duyệt</button></form>{% else %}—{% endif %}
                 </td></tr>{% else %}<tr><td colspan="6"
                                             class="empty">Chưa có phiên bản chính sách.</td></tr>{% endfor %}
         </tbody>
@@ -209,7 +213,7 @@
             <p>Hồ sơ có ngày hiệu lực; mỗi nhân viên cần khai báo tình trạng cư trú, số người phụ thuộc và đối tượng bảo hiểm trước khi tính theo chính sách.</p>
         </div>
     </div>
-    {% if admin and period_status == "Nháp" %}
+    {% if can_edit and period_status == "Nháp" %}
         <form method="post" class="data-form">
             <input type="hidden" name="action" value="profile_save"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}">
             <div class="form-grid">
@@ -270,7 +274,7 @@
                 <p>Đánh dấu chịu thuế/căn cứ đóng/quyền giảm trừ theo đúng chính sách đã xác minh. Khoản khấu trừ không được tự động coi là khoản giảm thu nhập chịu thuế.</p>
             </div>
         </div>
-        {% if admin and period_status == "Nháp" %}
+        {% if can_edit and period_status == "Nháp" %}
             <form method="post" class="data-form salary-item-form">
                 <input type="hidden" name="action" value="item_add"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}">
                 <div class="form-grid">
@@ -318,7 +322,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            {% for item in pay_items %}<tr>{% for value in item[:-1] %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}<td>{% if admin and period_status == "Nháp" and item[-1] is none %}<form method="post"><input type="hidden" name="action" value="item_delete"><input type="hidden" name="MaKhoan" value="{{ item[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do xóa"><button class="action-link" type="submit">Xóa</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="10" class="empty">Chưa có khoản điều chỉnh riêng trong kỳ.</td></tr>{% endfor %}
+                            {% for item in pay_items %}<tr>{% for value in item[:-1] %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}<td>{% if can_edit and period_status == "Nháp" and item[-1] is none %}<form method="post"><input type="hidden" name="action" value="item_delete"><input type="hidden" name="MaKhoan" value="{{ item[0] }}"><input type="hidden" name="month" value="{{ month }}"><input type="hidden" name="year" value="{{ year }}"><input name="LyDo" required maxlength="500" placeholder="Lý do xóa"><button class="action-link" type="submit">Xóa</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="10" class="empty">Chưa có khoản điều chỉnh riêng trong kỳ.</td></tr>{% endfor %}
                         </tbody>
                     </table>
                 </div>
@@ -333,7 +337,7 @@
                     {% if period_status == "Đã khóa" %}
                         {{ export_form('salary',{'month':month,'year':year}) }}
                     {% endif %}
-                    {% if period_status == "Nháp" %}
+                    {% if period_status == "Nháp" and has_permission("payroll.calculate") %}
                         <form method="post"
                               onsubmit="return confirm('Tính lại toàn bộ lương tháng {{ month }}/{{ year }} theo dữ liệu chấm công và nghỉ phép?')">
                             <input type="hidden"
