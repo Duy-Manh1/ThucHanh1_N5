@@ -6,8 +6,8 @@ Bảng tổng hợp lại trao đổi với ChatGPT và đối chiếu với [m�
 
 | Ngày | Giai đoạn | Công cụ/phiên bản | Mục đích/prompt tóm tắt | Phần AI tạo | Phần nhóm sửa hoặc quyết định | Cách kiểm chứng |
 |---|---|---|---|---|---|---|
-| 30/11 | Khảo sát và phân tích | ChatGPT | Phân tích báo cáo quỹ lương, nghỉ việc và chuyên cần | Gợi ý cách trình bày chỉ số và xuất báo cáo | Nhóm xác định ba chỉ số và yêu cầu xuất Excel/PDF | [Đối chiếu từng yêu cầu với mã](01_REQUIREMENT_ANALYSIS/README.md) |
-| 15/12 | Thiết kế và phân công | ChatGPT | Chia mã nguồn cho 5 người tích hợp trên GitHub | Phân nhóm 177 tệp theo chức năng | Nhóm chọn cách chia cho 5 người, giữ nhận diện khuôn mặt theo yêu cầu ngày 10/12 | [Kiểm tra danh sách tệp và quan hệ giữa các phần](02_SYSTEM_DESIGN/README.md) |
+| 30/10 | Khảo sát và phân tích | ChatGPT | Phân tích báo cáo quỹ lương, nghỉ việc và chuyên cần | Gợi ý cách trình bày chỉ số và xuất báo cáo | Nhóm xác định ba chỉ số và yêu cầu xuất Excel/PDF | [Đối chiếu từng yêu cầu với mã](01_REQUIREMENT_ANALYSIS/README.md) |
+| 15/11 | Thiết kế và phân công | ChatGPT | Chia mã nguồn cho 5 người tích hợp trên GitHub | Phân nhóm 177 tệp theo chức năng | Nhóm chọn cách chia cho 5 người, giữ nhận diện khuôn mặt theo yêu cầu ngày 10/12 | [Kiểm tra danh sách tệp và quan hệ giữa các phần](02_SYSTEM_DESIGN/README.md) |
 | 18/12 | Lập trình và kiểm thử | ChatGPT, Codex | Rà soát sau khi đẩy lại dự án | Đối chiếu tệp thiếu, chuẩn bị 27 tệp bổ sung và chạy lại kiểm thử | Nhóm cập nhật mã trên GitHub qua [PR 17](https://github.com/Duy-Manh1/ThucHanh1_N5/pull/17) | [Kết quả 59 bài kiểm thử](03_CODING_TESTING/unittest.txt) |
 
 ## Phạm vi minh chứng
