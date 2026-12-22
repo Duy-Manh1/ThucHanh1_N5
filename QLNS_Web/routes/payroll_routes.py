@@ -1153,8 +1153,6 @@ def luong():
             (year, month),
         )[1],
         admin=payroll_staff(),
-        can_edit=has_permission("payroll.edit"),
-        can_approve_policy=has_permission("payroll.approve"),
     )
 
 
