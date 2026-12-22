@@ -30,12 +30,12 @@ def _month(today):
 @bp.route('/luong/doi-soat', methods=['GET', 'POST'])
 @login_required
 def payroll_review():
-    if not has_permission('payroll.view'):
+    if not has_permission('payroll.reconcile'):
         abort(403)
     today = today_vietnam()
     first = _month(today)
     if request.method == 'POST':
-        if not has_permission('payroll.approve'):
+        if not has_permission('payroll.reconcile'):
             abort(403)
         try:
             confirm_payroll_item(db, int(request.form['item']), first, session['user']['user'])
