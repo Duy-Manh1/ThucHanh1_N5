@@ -70,7 +70,9 @@
                 {% if can_attendance %}
                     {{ link(url_for('attendance.workforce_shifts'), '◴', 'Lịch và phân ca') }}
                     {{ link(url_for('operations.attendance_shifts'), '◷', 'Chấm công theo ca') }}
-                    {{ link(url_for('attendance.overtime_requests'), '↗', 'Đăng ký tăng ca') }}
+                {% endif %}
+                {% if can_attendance or has_permission('self.attendance') %}
+                    {{ link(url_for('attendance.overtime_requests'), '↗', 'Phê duyệt tăng ca' if can_attendance else 'Đăng ký tăng ca') }}
                 {% endif %}
                 {% if has_permission('leave.view_all') or has_permission('self.leave') %}
                     {{ link(url_for('leave.nghiphep'), '▧', 'Đơn nghỉ và quỹ phép') }}
@@ -83,7 +85,7 @@
         {% if has_permission('contracts.view') %}
             {% call group('contracts', 'Hợp đồng', '▤', request.path.startswith('/hopdong')) %}
                 {{ link(url_for('departments.module', key='hopdong'), '▤', 'Quản lý hợp đồng', endpoint == 'contracts.vong_doi') }}
-                {{ link(url_for('contracts.soan'), '✎', 'Soạn hợp đồng', endpoint == 'contracts.soan') }}
+                {% if session.get('user', {}).get('role') in ['NhanSuKeToan','HR_ACCOUNTANT','HR'] %}{{ link(url_for('contracts.soan'), '✎', 'Soạn hợp đồng', endpoint == 'contracts.soan') }}{% endif %}
             {% endcall %}
         {% elif employee_id %}
             {{ link(url_for('contracts.cua_toi'), '▤', 'Hợp đồng của tôi') }}
