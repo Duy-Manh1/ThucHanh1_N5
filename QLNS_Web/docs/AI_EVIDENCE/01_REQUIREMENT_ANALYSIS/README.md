@@ -4,7 +4,7 @@
 
 > Báo cáo, thống kê Quỹ lương, tỷ lệ nghỉ việc, chuyên cần; xuất Excel/PDF
 
-Nhóm yêu cầu phân tích để xây dựng hệ thống. AI hỗ trợ phác thảo cách hiển thị báo cáo. Bảng dưới đây đối chiếu yêu cầu với phiên bản ngày 18/12.
+Nhóm yêu cầu phân tích để xây dựng hệ thống. AI hỗ trợ phác thảo cách hiển thị báo cáo. Bảng dưới đây đối chiếu yêu cầu với phiên bản ngày 10/12.
 
 | Yêu cầu | Dấu vết trong mã | Cách nhóm có thể kiểm tra khi demo |
 |---|---|---|
