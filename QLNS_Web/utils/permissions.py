@@ -54,10 +54,6 @@ ROLE_PERMISSIONS = {
         "payroll.view",
         "payroll.calculate",
         "payroll.edit",
-        "payroll.approve",
-        "payroll.lock",
-        "payroll.reopen",
-        "payroll.delete",
         "payroll.export",
         "payroll.view_salary_field",
         "kpi.manage",
@@ -107,6 +103,27 @@ def role_can(role, permission):
         "KeToan": "NhanSuKeToan",
         "QuanLy": "NhanVien",
     }.get(role, role)
+    # Payroll uses an explicit separation of duties. The administrator may
+    # review, reconcile and finalize a period, while HR/accounting prepares it.
+    payroll_permissions = {
+        "QuanTri": {
+            "payroll.view",
+            "payroll.reconcile",
+            "payroll.approve",
+            "payroll.lock",
+            "payroll.reopen",
+            "payroll.export",
+        },
+        "NhanSuKeToan": {
+            "payroll.view",
+            "payroll.calculate",
+            "payroll.edit",
+            "payroll.reconcile",
+            "payroll.export",
+        },
+    }
+    if permission.startswith("payroll."):
+        return permission in payroll_permissions.get(role, set())
     grants = ROLE_PERMISSIONS.get(role, set())
     return "*" in grants or permission in grants
 
