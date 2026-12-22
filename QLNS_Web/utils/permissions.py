@@ -103,8 +103,8 @@ def role_can(role, permission):
         "KeToan": "NhanSuKeToan",
         "QuanLy": "NhanVien",
     }.get(role, role)
-    # Payroll uses an explicit separation of duties. The administrator may
-    # review, reconcile and finalize a period, while HR/accounting prepares it.
+    # Payroll and contracts use explicit separation of duties; the wildcard
+    # administrator role must not silently grant preparation or signing rights.
     payroll_permissions = {
         "QuanTri": {
             "payroll.view",
@@ -124,6 +124,19 @@ def role_can(role, permission):
     }
     if permission.startswith("payroll."):
         return permission in payroll_permissions.get(role, set())
+    contract_permissions = {
+        "QuanTri": {"contracts.view", "contracts.approve"},
+        "NhanSuKeToan": {
+            "contracts.view",
+            "contracts.create",
+            "contracts.edit",
+            "contracts.export",
+            "contracts.sign_employer",
+            "contracts.renew",
+        },
+    }
+    if permission.startswith("contracts."):
+        return permission in contract_permissions.get(role, set())
     grants = ROLE_PERMISSIONS.get(role, set())
     return "*" in grants or permission in grants
 
