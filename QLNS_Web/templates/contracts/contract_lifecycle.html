@@ -15,7 +15,7 @@
         <div class="panel-head">
             <div>
                 <h2>Thông tin và trạng thái</h2>
-                <p>Bản chính thức được tạo sau khi nhân viên và đại diện HR/kế toán ký bằng tài khoản riêng.</p>
+                <p>Bản chính thức được tạo sau khi người lao động và đại diện nhân sự/kế toán ký bằng tài khoản riêng.</p>
             </div>
             <strong>{{ contract[8] }}</strong>
         </div>
@@ -63,21 +63,21 @@
         <div class="panel-head">
             <div>
                 <h2>Quy trình duyệt và ký</h2>
-                <p>Bản nháp → chờ duyệt → đã duyệt → nhân viên và đại diện HR/kế toán ký trực tuyến.</p>
+                <p>Bản nháp → chờ quản trị viên duyệt → đã duyệt → người lao động và đại diện nhân sự/kế toán ký trực tuyến.</p>
             </div>
         </div>
-        {% if can_manage_contract %}<div class="data-form">
-            {% if contract[8] == "Bản nháp" or has_draft_document %}
+        {% if can_manage_contract or can_approve_contract %}<div class="data-form">
+            {% if can_manage_contract and (contract[8] == "Bản nháp" or has_draft_document) %}
                 <form method="post">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                     <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden"
                            name="action"
-                           value="submit_review"><button class="btn secondary">Gửi HR/pháp chế duyệt</button>
+                           value="submit_review"><button class="btn secondary">Gửi quản trị viên phê duyệt</button>
                 </form>
             {% endif %}
-            {% if contract[8] == "Chờ duyệt" or has_pending_document %}
+            {% if can_approve_contract and (contract[8] == "Chờ duyệt" or has_pending_document) %}
                 <form method="post">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="contract_version" value="{{ contract[14] }}">
@@ -102,8 +102,8 @@
                     </div>
                 </form>
             {% endif %}
-            {% if contract[8] == "Đã duyệt" or has_approved_document %}
-                <p>Bản nháp đã duyệt. HR/kế toán ký phần đại diện trong khung ký trực tuyến bên dưới.</p>
+            {% if can_manage_contract and (contract[8] == "Đã duyệt" or has_approved_document) %}
+                <p>Bản nháp đã duyệt. Nhân sự/kế toán ký phần đại diện trong khung ký trực tuyến bên dưới.</p>
             {% endif %}
         </div>{% endif %}
     </div>
@@ -129,7 +129,7 @@
         <div class="panel"><h2>Trạng thái chữ ký</h2><ul>{% for signature in signature_status %}<li>{{ 'Nhân viên' if signature[0] == 'employee' else 'Đại diện HR/kế toán' }} · {{ signature[1] }} · {{ signature[2] }}</li>{% endfor %}</ul></div>
     {% endif %}
 
-    {% if can_manage_contract and contract[8] in ("Đã ký","Còn hiệu lực","Hết hạn") %}
+    {% if can_renew_contract and contract[8] in ("Đã ký","Còn hiệu lực","Hết hạn") %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -254,7 +254,9 @@
                 </thead>
                 <tbody>
                     {% for doc in documents %}<tr><td>{{ doc[1] }}</td><td>{{ doc[3] }}</td><td>{{ doc[5] }}</td><td>{{ doc[4] }}</td><td>{{ doc[6] }}</td><td>{{ doc[8] or '—' }}</td><td>{{ doc[10] or '—' }}</td><td>{{ doc[11] or '—' }}</td><td><a class="action-link"
-                        href="{{ url_for('contracts.tai_tep_hop_dong',ma_tep=doc[0]) }}">Tải xuống</a>
+                        {% if own_employee_id and own_employee_id|string == contract[1]|string %}<a class="action-link"
+                        href="{{ url_for('contracts.tai_tep_hop_dong',ma_tep=doc[0]) }}">Tải xuống</a>{% endif %}
+                        {% if can_approve_contract and doc[3] == 'Bản nháp AI' and doc[4] == 'Chờ duyệt' %}<details><summary>Xem nội dung để phê duyệt</summary><pre style="white-space:pre-wrap;max-height:420px;overflow:auto">{{ doc[16] or 'Chưa có nội dung văn bản.' }}</pre></details>{% endif %}
                         {% if doc[4] == 'Đã ký' %}<details><summary>{{ 'Đã xác minh chữ ký số' if doc[12] else 'Xác minh chữ ký số' }}</summary>
                             {% if doc[12] %}<p>{{ doc[13] }} · {{ doc[12] }} UTC</p><p>{{ doc[14] }}</p><p>SHA-256 {{ doc[15] }}</p>{% endif %}
                 <form method="post" enctype="multipart/form-data" class="data-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ doc[0] }}"><label>Chữ ký CMS .p7s <input type="file" name="signature" accept=".p7s" required></label><button class="btn secondary" name="action" value="verify_signature">Xác minh</button></form>
