@@ -293,10 +293,12 @@ def ensure_schema():
         ("NgayDuyet", "DATETIME2 NULL"),
         ("NgayKy", "DATE NULL"),
         ("GhiChu", "NVARCHAR(1000) NULL"),
+        ("SoHopDong", "NVARCHAR(100) NULL"),
     ]:
         db.execute(
             f"IF COL_LENGTH('TepHopDong','{col}') IS NULL ALTER TABLE TepHopDong ADD {col} {typ}"
         )
+    db.execute("IF OBJECT_ID('ChuKyHopDong','U') IS NULL CREATE TABLE ChuKyHopDong(MaChuKy BIGINT IDENTITY PRIMARY KEY,MaTep INT NOT NULL REFERENCES TepHopDong(MaTep) ON DELETE CASCADE,Ben NVARCHAR(20) NOT NULL CHECK(Ben IN (N'employee',N'employer')),NguoiKy NVARCHAR(50) NOT NULL,ChuKyData VARBINARY(MAX) NOT NULL,NgayKy DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),CONSTRAINT UQ_ChuKyHopDong_Tep_Ben UNIQUE(MaTep,Ben))")
     db.execute(
         "IF OBJECT_ID('LichSuHopDong','U') IS NULL CREATE TABLE LichSuHopDong(MaLichSu BIGINT IDENTITY(1,1) PRIMARY KEY,MaHD INT NOT NULL REFERENCES HopDong(MaHD),HanhDong NVARCHAR(40) NOT NULL,TrangThaiCu NVARCHAR(30) NULL,TrangThaiMoi NVARCHAR(30) NULL,ChiTiet NVARCHAR(1000) NULL,NguoiThucHien NVARCHAR(50) NOT NULL,TaoLuc DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME())"
     )

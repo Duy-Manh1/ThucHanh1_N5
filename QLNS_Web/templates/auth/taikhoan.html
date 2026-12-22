@@ -48,7 +48,7 @@
                 <div class="field">
                     <label>Vai trò *</label>
                     <select name="role" required>{% for role,label in role_options %}<option value="{{ role }}" {% if role == 'EMPLOYEE' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-                    <small>Chỉ người có quyền quản lý tài khoản mới được gán vai trò.</small>
+                    
                 </div>
                 <div class="field">
                     <label for="otp-channel">Gửi mã xác nhận qua</label>

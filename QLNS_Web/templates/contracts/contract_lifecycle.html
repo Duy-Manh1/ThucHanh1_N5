@@ -8,14 +8,14 @@
             <h1>Vòng đời hợp đồng #{{ contract[0] }}</h1>
             <p>{{ contract[2] }} · {{ contract[4] }} · phiên bản {{ contract[14] }}</p>
         </div>
-        <a class="btn secondary" href="{{ url_for('departments.module',key='hopdong') }}">← Danh sách hợp đồng</a>
+        <a class="btn secondary" href="{{ url_for('contracts.cua_toi') if employee_view else url_for('departments.module',key='hopdong') }}">← {{ 'Hợp đồng của tôi' if employee_view else 'Danh sách hợp đồng' }}</a>
     </div>
 
     <div class="panel">
         <div class="panel-head">
             <div>
                 <h2>Thông tin và trạng thái</h2>
-                <p>AI chỉ tạo bản nháp. Chỉ tệp đã ký do HR tải lên mới được đánh dấu chính thức.</p>
+                <p>Bản chính thức được tạo sau khi nhân viên và đại diện HR/kế toán ký bằng tài khoản riêng.</p>
             </div>
             <strong>{{ contract[8] }}</strong>
         </div>
@@ -63,12 +63,13 @@
         <div class="panel-head">
             <div>
                 <h2>Quy trình duyệt và ký</h2>
-                <p>Bản nháp → chờ duyệt → đã duyệt → tải tệp đã ký chính thức.</p>
+                <p>Bản nháp → chờ duyệt → đã duyệt → nhân viên và đại diện HR/kế toán ký trực tuyến.</p>
             </div>
         </div>
-        <div class="data-form">
+        {% if can_manage_contract %}<div class="data-form">
             {% if contract[8] == "Bản nháp" or has_draft_document %}
                 <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                     <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden"
@@ -78,6 +79,7 @@
             {% endif %}
             {% if contract[8] == "Chờ duyệt" or has_pending_document %}
                 <form method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                     <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden"
@@ -85,6 +87,7 @@
                            value="approve"><button class="btn primary">Đánh dấu đã duyệt</button>
                 </form>
                 <form method="post" class="form-grid">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                     <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                     <input type="hidden" name="action" value="return_draft">
@@ -100,32 +103,33 @@
                 </form>
             {% endif %}
             {% if contract[8] == "Đã duyệt" or has_approved_document %}
-                <form method="post" enctype="multipart/form-data" class="form-grid">
-                    <input type="hidden" name="contract_version" value="{{ contract[14] }}">
-                    <input type="hidden" name="contract_status" value="{{ contract[8] }}">
-                    <input type="hidden" name="action" value="sign">
-                    <div class="field">
-                        <label>Ngày ký thực tế</label><input type="date"
-                                                             name="NgayKy"
-                                                             max="{{ today.isoformat() }}"
-                                                             required>
-                    </div>
-                    <div class="field">
-                        <label>Bản chính thức đã ký (PDF/DOCX)</label><input type="file"
-                                                                             name="file"
-                                                                             accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                                                             required><small>Tệp tối đa 10 MB.</small>
-                    </div>
-                    <div class="field"><label for="official-signature">Chữ ký số rời (nếu có)</label><input id="official-signature" type="file" name="signature" accept=".p7s"><small>Tệp CMS DER .p7s của bản chính thức, tối đa 512 KB.</small></div>
-                    <div class="form-actions">
-                        <button class="btn primary">Lưu bản ký chính thức</button>
-                    </div>
-                </form>
+                <p>Bản nháp đã duyệt. HR/kế toán ký phần đại diện trong khung ký trực tuyến bên dưới.</p>
             {% endif %}
-        </div>
+        </div>{% endif %}
     </div>
 
-    {% if contract[8] in ("Đã ký","Còn hiệu lực","Hết hạn") %}
+    {% if can_sign_employee or can_sign_employer %}
+        <div class="panel">
+            <div class="panel-head"><div><h2>Ký hợp đồng trực tuyến</h2><p>Chữ ký được gắn với tài khoản đang đăng nhập và lưu cùng lịch sử hợp đồng.</p></div></div>
+            <form method="post" class="data-form online-sign-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="online_sign">
+                <input type="hidden" name="signature_data" value="">
+                <div class="field">
+                    <label>{{ 'Chữ ký của nhân viên' if can_sign_employee else 'Chữ ký đại diện công ty · HR/kế toán' }}</label>
+                    <canvas class="online-signature-pad" width="520" height="160" aria-label="Vùng vẽ chữ ký" style="width:min(100%,520px);height:150px;border:1px solid var(--line);border-radius:10px;touch-action:none;background:#fff"></canvas>
+                </div>
+                <small>Chỉ tài khoản nhân viên sở hữu hợp đồng được ký bên nhân viên. Bên đại diện chỉ do HR/kế toán ký.</small>
+                <div class="form-actions"><button class="btn primary" type="submit">Lưu chữ ký của tôi</button></div>
+            </form>
+        </div>
+    {% endif %}
+
+    {% if signature_status %}
+        <div class="panel"><h2>Trạng thái chữ ký</h2><ul>{% for signature in signature_status %}<li>{{ 'Nhân viên' if signature[0] == 'employee' else 'Đại diện HR/kế toán' }} · {{ signature[1] }} · {{ signature[2] }}</li>{% endfor %}</ul></div>
+    {% endif %}
+
+    {% if can_manage_contract and contract[8] in ("Đã ký","Còn hiệu lực","Hết hạn") %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -134,6 +138,7 @@
                 </div>
             </div>
             <form method="post" class="data-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                 <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                 <input type="hidden" name="action" value="renew">
@@ -158,7 +163,7 @@
                 </div>
             </form>
         </div>
-        {% if contract[8] in ("Đã ký", "Còn hiệu lực") %}
+        {% if can_manage_contract and contract[8] in ("Đã ký", "Còn hiệu lực") %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -167,6 +172,7 @@
                 </div>
             </div>
             <form method="post" class="data-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="contract_version" value="{{ contract[14] }}">
                 <input type="hidden" name="contract_status" value="{{ contract[8] }}">
                 <input type="hidden" name="action" value="terminate">
@@ -190,14 +196,15 @@
         {% endif %}
     {% endif %}
 
-    <div class="panel">
+    {% if can_manage_contract %}<div class="panel">
         <div class="panel-head">
             <div>
                 <h2>Phụ lục, quyết định và tài liệu</h2>
                 <p>Phân loại rõ tài liệu; chỉ tài liệu được xác nhận là đã ký mới hiển thị cho nhân viên.</p>
             </div>
         </div>
-        <form method="post" enctype="multipart/form-data" class="data-form">
+            <form method="post" enctype="multipart/form-data" class="data-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="contract_version" value="{{ contract[14] }}">
             <input type="hidden" name="contract_status" value="{{ contract[8] }}">
             <input type="hidden" name="action" value="attach">
@@ -250,12 +257,12 @@
                         href="{{ url_for('contracts.tai_tep_hop_dong',ma_tep=doc[0]) }}">Tải xuống</a>
                         {% if doc[4] == 'Đã ký' %}<details><summary>{{ 'Đã xác minh chữ ký số' if doc[12] else 'Xác minh chữ ký số' }}</summary>
                             {% if doc[12] %}<p>{{ doc[13] }} · {{ doc[12] }} UTC</p><p>{{ doc[14] }}</p><p>SHA-256 {{ doc[15] }}</p>{% endif %}
-                            <form method="post" enctype="multipart/form-data" class="data-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ doc[0] }}"><label>Chữ ký CMS .p7s <input type="file" name="signature" accept=".p7s" required></label><button class="btn secondary" name="action" value="verify_signature">Xác minh</button></form>
+                <form method="post" enctype="multipart/form-data" class="data-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="file_id" value="{{ doc[0] }}"><label>Chữ ký CMS .p7s <input type="file" name="signature" accept=".p7s" required></label><button class="btn secondary" name="action" value="verify_signature">Xác minh</button></form>
                         </details>{% endif %}</td></tr>{% else %}<tr><td colspan="9" class="empty">Chưa có tài liệu.</td></tr>{% endfor %}
                 </tbody>
             </table>
         </div>
-    </div>
+    </div>{% endif %}
 
     <div class="panel">
         <div class="panel-head">
@@ -282,4 +289,45 @@
             </table>
         </div>
     </div>
+    <script>
+        document.querySelectorAll('.online-sign-form').forEach(form => {
+            const canvas = form.querySelector('.online-signature-pad');
+            const context = canvas.getContext('2d');
+            let drawing = false;
+            let hasInk = false;
+            context.strokeStyle = '#111827';
+            context.lineWidth = 3;
+            context.lineCap = 'round';
+            context.lineJoin = 'round';
+            const point = event => {
+                const bounds = canvas.getBoundingClientRect();
+                return {x: (event.clientX - bounds.left) * canvas.width / bounds.width,
+                        y: (event.clientY - bounds.top) * canvas.height / bounds.height};
+            };
+            canvas.addEventListener('pointerdown', event => {
+                drawing = true;
+                hasInk = true;
+                canvas.setPointerCapture(event.pointerId);
+                const p = point(event);
+                context.beginPath();
+                context.moveTo(p.x, p.y);
+            });
+            canvas.addEventListener('pointermove', event => {
+                if (!drawing) return;
+                const p = point(event);
+                context.lineTo(p.x, p.y);
+                context.stroke();
+            });
+            canvas.addEventListener('pointerup', () => drawing = false);
+            canvas.addEventListener('pointercancel', () => drawing = false);
+            form.addEventListener('submit', event => {
+                if (!hasInk) {
+                    event.preventDefault();
+                    window.alert('Hãy vẽ chữ ký trước khi lưu.');
+                    return;
+                }
+                form.elements.signature_data.value = canvas.toDataURL('image/png');
+            });
+        });
+    </script>
 {% endblock %}

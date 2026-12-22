@@ -241,6 +241,10 @@ def sensitive_access_audit():
 def export(key):
     file_format = request.args.get("format", "csv").lower()
     if key in MODULES:
+        if key == "hopdong" and session.get("user", {}).get("role") not in {
+            "NhanSuKeToan", "HR_ACCOUNTANT", "HR"
+        }:
+            return "Chỉ tài khoản nhân sự/kế toán được xuất danh sách hợp đồng.", 403
         permission = module_permission(key, "export")
         if not permission or not has_permission(permission):
             return "Bạn không có quyền xuất danh sách này.", 403
@@ -263,6 +267,10 @@ def export(key):
             rows = [r[1:] for r in rows]
         filename = key
     elif key == "contract_templates":
+        if session.get("user", {}).get("role") not in {
+            "NhanSuKeToan", "HR_ACCOUNTANT", "HR"
+        }:
+            return "Chỉ tài khoản nhân sự/kế toán được xuất danh sách mẫu hợp đồng.", 403
         if not has_permission("contracts.export"):
             return "Bạn không có quyền xuất danh sách hợp đồng mẫu.", 403
         cols, rows = db.query(

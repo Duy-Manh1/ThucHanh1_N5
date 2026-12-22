@@ -6,14 +6,14 @@
         <div>
             <span class="eyebrow blue">HỒ SƠ CÁ NHÂN</span>
             <h1>Hợp đồng của tôi</h1>
-            <p>Chỉ hiển thị hợp đồng và tài liệu chính thức đã ký thuộc hồ sơ của bạn.</p>
+            <p>Hợp đồng đã được duyệt sẽ xuất hiện để bạn ký bằng tài khoản nhân viên; bản chính thức hiện sau khi hai bên ký xong.</p>
         </div>
     </div>
 
     <div class="panel">
         <div class="panel-head">
             <div>
-                <h2>Hợp đồng đã ký</h2>
+                <h2>Hợp đồng được duyệt / đã ký</h2>
                 <p>{{ contracts|length }} hợp đồng</p>
             </div>
         </div>
@@ -29,10 +29,11 @@
                         <th>Trạng thái</th>
                         <th>Ngày ký</th>
                         <th>Phiên bản</th>
+                        <th>Thao tác</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for item in contracts %}<tr>{% for value in item %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="8" class="empty">Chưa có hợp đồng chính thức đã ký được cấp cho tài khoản này.</td></tr>{% endfor %}
+                    {% for item in contracts %}<tr>{% for value in item %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}<td><a class="action-link" href="{{ url_for('contracts.vong_doi',mahd=item[0]) }}">{{ 'Ký / xem' if item[4] in ('Đã duyệt','Đã ký','Còn hiệu lực','Hết hạn') else 'Xem' }}</a></td></tr>{% else %}<tr><td colspan="9" class="empty">Chưa có hợp đồng được duyệt hoặc đã ký.</td></tr>{% endfor %}
                 </tbody>
             </table>
         </div>

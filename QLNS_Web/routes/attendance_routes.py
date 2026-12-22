@@ -956,9 +956,12 @@ def overtime_requests():
             action = request.form.get("action")
             actor = session["user"]["user"]
             if action == "request":
-                employee_id = (
-                    int(request.form["MaNV"]) if attendance_manager() else int(session["user"].get("manv") or 0)
-                )
+                # Requests are always submitted by the signed-in employee.
+                # Administrative accounts may only review requests, even if
+                # they forge a POST containing an employee ID.
+                if attendance_manager():
+                    raise ValueError("Tài khoản quản trị chỉ được phê duyệt yêu cầu tăng ca.")
+                employee_id = int(session["user"].get("manv") or 0)
                 start = datetime.fromisoformat(request.form.get("BatDau", ""))
                 end = datetime.fromisoformat(request.form.get("KetThuc", ""))
                 reason = request.form.get("LyDo", "").strip()
@@ -987,7 +990,7 @@ def overtime_requests():
                     "INSERT INTO NhatKyTangCa(MaYeuCau,ThaoTac,TrangThaiCu,TrangThaiMoi,NguoiThucHien,LyDo) VALUES(?,N'submit',NULL,N'Chờ duyệt',?,?)",
                     (overtime_id, actor, reason),
                 )
-                flash("Đã gửi yêu cầu tăng ca để quản trị viên phê duyệt.", "success")
+                flash("Đã gửi yêu cầu tăng ca để người có quyền phê duyệt.", "success")
             elif action in ("approve", "reject") and attendance_manager():
                 overtime_id = int(request.form["MaYeuCau"])
                 response = request.form.get("PhanHoi", "").strip()[:500]
@@ -1067,22 +1070,18 @@ def overtime_requests():
         rows = db.query(
             "SELECT t.MaYeuCau,n.HoTen,t.BatDau,t.KetThuc,t.SoGio,t.SoGioThucTe,t.LyDo,t.TrangThai,t.NguoiDuyet,t.PhanHoi,t.MaNV FROM TangCaYeuCau t JOIN NhanVien n ON n.MaNV=t.MaNV ORDER BY CASE WHEN t.TrangThai=N'Chờ duyệt' THEN 0 WHEN t.TrangThai=N'Đã duyệt' THEN 1 ELSE 2 END,t.BatDau DESC"
         )[1]
-        people = db.query(
-            "SELECT MaNV,HoTen FROM NhanVien WHERE TrangThai=N'Đang làm' ORDER BY HoTen"
-        )[1]
     else:
         manv = session["user"].get("manv") or -1
         rows = db.query(
             "SELECT t.MaYeuCau,n.HoTen,t.BatDau,t.KetThuc,t.SoGio,t.SoGioThucTe,t.LyDo,t.TrangThai,t.NguoiDuyet,t.PhanHoi,t.MaNV FROM TangCaYeuCau t JOIN NhanVien n ON n.MaNV=t.MaNV WHERE t.MaNV=? ORDER BY t.BatDau DESC",
             (manv,),
         )[1]
-        people = []
     rows = [tuple(row) + (_observed_overtime_hours(row[10], row[2], row[3]),) for row in rows]
     return render_template(
         "overtime/overtime.html",
         rows=rows,
-        people=people,
         admin=attendance_manager(),
+        can_request=not attendance_manager(),
         own_id=session["user"].get("manv"),
         now=now_vietnam(),
     )
