@@ -10,39 +10,20 @@
             <h1>Chấm công</h1>
             <p>Ghi nhận từng lượt vào/ra; hệ thống giữ dòng tổng hợp ngày để các module cũ tiếp tục hoạt động.</p>
         </div>
-        <div class="heading-actions"><span class="date-chip">Ngày được chọn · {{ selected_day }}</span><a class="btn secondary" href="{{ url_for('operations.attendance_shifts') }}">Chấm công theo ca</a></div>
+        <div class="heading-actions"><span class="date-chip">Ngày được chọn · {{ selected_day }}</span>{% if has_permission('attendance.manage') or (session.user.get('manv') and has_permission('self.attendance')) %}<a class="btn secondary" href="{{ url_for('operations.attendance_shifts') }}">Chấm công theo ca</a>{% endif %}</div>
     </div>
 
-    {% if admin %}
-        <div class="panel" id="manual-attendance">
-            <div class="panel-head">
-                <div>
-                    <h2>Ghi nhận chấm công</h2>
-                    <p>Quản trị viên chọn nhân viên để ghi nhận giờ vào hoặc giờ ra.</p>
-                </div>
-            </div>
-            <form method="post" class="attendance-form" id="admin-attendance-form">
-                <div class="field">
-                    <label for="attendance-employee">Nhân viên</label>
-                    <select id="attendance-employee" name="MaNV" required>
-                        <option value="">-- Chọn nhân viên --</option>
-                        {% for p in people %}
-                            <option value="{{ p[0] }}" {% if p[0] == focused_employee %}selected{% endif %}>{{ p[1] }} ({{ p[2] }})</option>
-                        {% endfor %}
-                    </select>
-                </div>
-                <button class="btn primary" name="action" value="in">◷ Chấm vào</button>
-                <button class="btn secondary" name="action" value="out">✓ Chấm ra</button>
-            </form>
-        </div>
-    {% else %}
-        {% if current_employee %}
+    {% if has_permission('self.attendance') and not session.user.get('manv') %}
+        <p class="flash warning">Tài khoản chưa liên kết với hồ sơ nhân viên nên chưa thể tự chấm công. Hãy liên hệ quản trị viên để gắn mã nhân viên cho tài khoản.</p>
+    {% endif %}
+    {% if current_employee %}
             <div class="panel attendance-identity" role="status">
                 <strong>Thông tin người chấm công</strong>
                 <span>{{ current_employee[0] }}</span>
                 <small>Mã nhân viên: {{ current_employee[1] }}</small>
             </div>
-        {% endif %}
+    {% endif %}
+    {% if current_employee and has_permission('self.attendance') %}
         {% if own_attendance %}
             <section class="panel personal-attendance-card" aria-labelledby="today-attendance-title">
                 <div class="panel-head"><div><h2 id="today-attendance-title">Chấm công cá nhân · {{ own_attendance.work_date }}</h2><p>Thời gian máy chủ hiển thị theo giờ Việt Nam (UTC+7).</p></div><span class="attendance-state">{% if not own_attendance.row %}Chưa chấm{% elif not own_attendance.row[0] %}Thiếu giờ vào{% elif not own_attendance.row[1] %}Đang làm việc{% else %}Đã chấm vào/ra{% endif %}</span></div>
@@ -176,7 +157,7 @@
             <div class="panel-head">
                 <div>
                     <h2>Chấm công dự phòng</h2>
-                    <p>Dùng khi không thể quét; ghi rõ lý do để quản trị viên đối soát.</p>
+                    <p>Dùng khi không thể quét; ghi rõ lý do để nhân sự/kế toán đối soát.</p>
                 </div>
             </div>
             <form id="attendance-manual-in" method="post" class="attendance-form attendance-confirm" data-action-label="Chấm vào">
@@ -198,7 +179,7 @@
             <div class="panel-head">
                 <div>
                     <h2>Khiếu nại / đề nghị sửa giờ công</h2>
-                    <p>Quản trị viên xem xét, cập nhật giờ và lưu nhật ký.</p>
+                    <p>Nhân sự/kế toán xem xét, cập nhật giờ và lưu nhật ký.</p>
                 </div>
             </div>
             <form method="post" class="data-form">
@@ -256,7 +237,7 @@
             </div>
         </div>
     {% endif %}
-    {% if admin and face_logs %}
+    {% if can_view_all_attendance and face_logs %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -295,7 +276,7 @@
         <div class="panel">
             <div class="panel-head">
                 <div>
-                    <h2>{{ 'Sự kiện chấm công' if admin else 'Lịch sử lượt vào/ra của tôi' }}</h2>
+                    <h2>{{ 'Sự kiện chấm công' if can_view_all_attendance else 'Lịch sử lượt vào/ra của tôi' }}</h2>
                     <p>Nhật ký theo ngày công; bản tổng hợp ngày cũ vẫn được giữ để tương thích payroll.</p>
                 </div>
             </div>
@@ -327,7 +308,7 @@
             </div>
         </div>
     {% endif %}
-    {% if admin and complaints %}
+    {% if can_adjust_attendance and complaints %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -400,7 +381,7 @@
             <div class="field"><label for="attendance-year">Năm</label><input id="attendance-year" type="number" name="year" min="2000" value="{{ report_year }}" required></div>
             <button class="btn secondary">Xem tổng hợp</button>
         </form>
-        {% if admin %}<p><a class="btn secondary" href="{{ url_for('attendance.attendance_anomalies', month=report_month, year=report_year) }}">Mở cảnh báo bất thường</a></p>{% endif %}
+        {% if can_view_all_attendance %}<p><a class="btn secondary" href="{{ url_for('attendance.attendance_anomalies', month=report_month, year=report_year) }}">Mở cảnh báo bất thường</a></p>{% endif %}
         <div class="table-wrap"><table><thead><tr><th>Mã NV</th><th>Nhân viên</th><th>Ngày công</th><th>Nghỉ phép</th><th>Nghỉ không lương</th><th>Lần đi muộn</th><th>Lần về sớm</th><th>Phút muộn</th><th>Phút về sớm</th><th>Tăng ca</th><th>Ngày thiếu dữ liệu</th></tr></thead><tbody>
         {% for item in month_summary %}<tr>{% for value in item %}<td>{{ value if value is not none else '—' }}</td>{% endfor %}</tr>{% else %}<tr><td colspan="11" class="empty">Chưa có dữ liệu công trong tháng đã chọn.</td></tr>{% endfor %}
         </tbody></table></div>
@@ -409,7 +390,7 @@
     <div class="panel">
         <div class="panel-head" id="daily-attendance">
             <div>
-                <h2>{{ 'Bảng chấm công ngày ' ~ selected_day if admin else 'Chấm công của tôi ngày ' ~ selected_day }}</h2>
+                <h2>{{ 'Bảng chấm công ngày ' ~ selected_day if can_view_all_attendance else 'Chấm công của tôi ngày ' ~ selected_day }}</h2>
                 <p>{{ rows|length }} bản ghi</p>
                 {% if focused_name %}<p>Nhân viên {{ focused_name }} · <a href="{{ url_for('attendance.chamcong', date=selected_day.isoformat(), _anchor='daily-attendance') }}">Xem cả ngày</a></p>{% endif %}
             </div>
@@ -420,14 +401,14 @@
                 <thead>
                     <tr>
                         {% for c in cols %}<th>{{ c }}</th>{% endfor %}
-                        {% if admin %}<th>Thao tác</th>{% endif %}
+                        {% if can_adjust_attendance %}<th>Thao tác</th>{% endif %}
                     </tr>
                 </thead>
                 <tbody>
                     {% for row in rows %}
                         <tr>
                             {% for v in row %}<td>{{ v if v is not none else '—' }}</td>{% endfor %}
-                            {% if admin %}
+                            {% if can_adjust_attendance %}
                                 <td class="actions">
                                     <form method="post" class="attendance-status-form">
                                         <input type="hidden" name="action" value="update_status">
@@ -452,7 +433,7 @@
                         </tr>
                     {% else %}
                         <tr>
-                            <td colspan="{{ cols|length + (1 if admin else 0) }}"
+                            <td colspan="{{ cols|length + (1 if can_adjust_attendance else 0) }}"
                                 class="empty">Chưa có dữ liệu chấm công trong ngày được chọn.</td>
                         </tr>
                     {% endfor %}
@@ -461,8 +442,6 @@
         </div>
     </div>
 
-    {% if not admin %}
-        <script src="https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/dist/human.js" defer></script>
-        <script src="{{ url_for('static', filename='js/attendance.js', v='real-face-3') }}" defer></script>
-    {% endif %}
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/dist/human.js" defer></script>
+    <script src="{{ url_for('static', filename='js/attendance.js', v='real-face-3') }}" defer></script>
 {% endblock %}

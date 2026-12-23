@@ -3,7 +3,7 @@
     <div>
         <span class="eyebrow blue">QUẢN TRỊ DỮ LIỆU</span>
         <h1>{{ m.title }}</h1>
-        <p>{% if key=="hopdong" %}Nhân sự/kế toán tạo, soạn và quản lý hợp đồng; quản trị viên phê duyệt; nhân viên ký và tải hợp đồng cá nhân.{% else %}Thêm mới, cập nhật và tìm kiếm thông tin {{ m.title|lower }}.{% endif %}</p>
+        <p>{% if key=="hopdong" %}Nhân sự/kế toán tạo, soạn và quản lý hợp đồng; quản trị viên phê duyệt; nhân viên ký và tải hợp đồng cá nhân.{% elif key in ("donvi", "phongban", "vitri", "chucvu") and not can_manage %}Xem thông tin cơ cấu tổ chức liên quan.{% else %}Thêm mới, cập nhật và tìm kiếm thông tin {{ m.title|lower }}.{% endif %}</p>
     </div>
     <div class="actions">{% if key=="nhanvien" and can_manage and not edit and not request.args.get('add') %}<a class="btn primary" href="{{ url_for('departments.module',key=key,add=1) }}">＋ Thêm nhân viên</a>{% endif %}{% if key=="hopdong" and can_manage %}<a class="btn primary" href="{{ url_for('contracts.soan') }}">✎　Soạn hợp đồng</a>{% endif %}{% if key=="hopdong" and session.get('user',{}).get('manv') %}<a class="btn secondary" href="{{ url_for('contracts.cua_toi') }}">Hợp đồng của tôi</a>{% endif %}{% if can_export %}{{ export_form(key,{'q':request.args.get('q','')}) }}{% endif %}</div>
 </div>
