@@ -55,10 +55,37 @@ def inbox():
     today = today_vietnam()
     actor = session['user']['user']
     groups = []
+    own_employee_id = session['user'].get('manv') or -1
+    if has_permission('leave.approve_hr'):
+        leave_rows = db.query(
+            """SELECT p.MaNP,n.HoTen,p.TuNgay,p.TrangThai FROM NghiPhep p
+               JOIN NhanVien n ON n.MaNV=p.MaNV
+               WHERE p.MaNV<>? AND p.TrangThai LIKE N'Chờ %'
+                 AND NOT EXISTS(
+                     SELECT 1 FROM TaiKhoan t
+                     WHERE t.MaNV=p.MaNV AND t.MaVaiTro=2 AND t.TrangThai=1
+                 )""",
+            (own_employee_id,),
+        )[1]
+        groups.append(('Nghỉ phép chờ Nhân sự/Kế toán', [
+            (name, due, state, url_for('leave.nghiphep', _anchor=f'leave-{key}'))
+            for key, name, due, state in leave_rows
+        ]))
+    if has_permission('leave.approve_admin'):
+        leave_rows = db.query(
+            """SELECT p.MaNP,n.HoTen,p.TuNgay,p.TrangThai FROM NghiPhep p
+               JOIN NhanVien n ON n.MaNV=p.MaNV
+               WHERE p.TrangThai LIKE N'Chờ %' AND p.MaNV<>?
+                 AND EXISTS(SELECT 1 FROM TaiKhoan t
+                            WHERE t.MaNV=p.MaNV AND t.MaVaiTro=2 AND t.TrangThai=1)""",
+            (own_employee_id,),
+        )[1]
+        groups.append(('Nghỉ phép chờ Quản trị viên', [
+            (name, due, state, url_for('leave.nghiphep', _anchor=f'leave-{key}'))
+            for key, name, due, state in leave_rows
+        ]))
     sources = (
-        ('Nghỉ phép', 'leave.approve_hr', "SELECT p.MaNP,n.HoTen,p.TuNgay,p.TrangThai FROM NghiPhep p JOIN NhanVien n ON n.MaNV=p.MaNV WHERE p.TrangThai LIKE N'Chờ nhân sự%'",
-         lambda key, due: url_for('leave.nghiphep', _anchor=f'leave-{key}')),
-        ('Tăng ca', 'attendance.manage', "SELECT p.MaYeuCau,n.HoTen,CONVERT(date,p.BatDau),p.TrangThai FROM TangCaYeuCau p JOIN NhanVien n ON n.MaNV=p.MaNV WHERE p.TrangThai=N'Chờ duyệt' OR (p.TrangThai=N'Đã duyệt' AND p.KetThuc<=DATEADD(hour,7,SYSUTCDATETIME()))",
+        ('Tăng ca', 'overtime.approve', "SELECT p.MaYeuCau,n.HoTen,CONVERT(date,p.BatDau),p.TrangThai FROM TangCaYeuCau p JOIN NhanVien n ON n.MaNV=p.MaNV WHERE p.TrangThai=N'Chờ duyệt' OR (p.TrangThai=N'Đã duyệt' AND p.KetThuc<=DATEADD(hour,7,SYSUTCDATETIME()))",
          lambda key, due: url_for('attendance.overtime_requests', _anchor=f'overtime-{key}')),
         ('KPI', 'kpi.confirm', "SELECT p.MaDanhGia,n.HoTen,p.DenNgay,p.TrangThai FROM KPI_Danhgia p JOIN NhanVien n ON n.MaNV=p.MaNV WHERE p.TrangThai=N'Đã chấm'",
          lambda key, due: url_for('kpi.dashboard', _anchor=f'kpi-{key}')),

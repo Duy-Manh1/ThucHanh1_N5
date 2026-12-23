@@ -282,8 +282,6 @@ def face_payload(*, require_embedding=True):
     return data, None
 
 def face_employee_id(data):
-    if session.get("user", {}).get("role") == "QuanTri":
-        raise ValueError("Chấm công bằng khuôn mặt chỉ dành cho tài khoản nhân viên.")
     try:
         manv = int(session["user"].get("manv") or 0)
     except (TypeError, ValueError):

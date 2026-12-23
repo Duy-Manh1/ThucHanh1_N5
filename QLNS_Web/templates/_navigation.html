@@ -2,9 +2,10 @@
 {% set endpoint = request.endpoint %}
 {% set employee_id = user.get('manv') %}
 {% set own_record = employee_id and request.view_args and request.view_args.get('manv') == employee_id %}
-{% set attendance_admin = has_permission('attendance.manage') %}
-{% set can_attendance = attendance_admin or (employee_id and has_permission('self.attendance')) %}
-{% set can_import = has_permission('employees.create') or attendance_admin or has_permission('leave.manage_quota') %}
+{% set can_manage_shifts = has_permission('attendance.manage') %}
+{% set can_view_all_attendance = has_permission('attendance.view_all') %}
+{% set can_attendance = can_view_all_attendance or has_permission('self.attendance') %}
+{% set can_import = has_permission('employees.create') or can_manage_shifts or has_permission('leave.manage_quota') %}
 {% set can_payroll = has_permission('payroll.view') %}
 {% set can_personal_payroll = employee_id and has_permission('self.payroll') %}
 {% set can_kpi = has_permission('kpi.view_all') or has_permission('kpi.view_own') %}
@@ -51,7 +52,7 @@
     </div>
 
     <div class="nav-groups">
-        {% if has_permission('organization.manage') %}
+        {% if has_permission('organization.view') or has_permission('organization.manage') %}
             {% set organization_active = request.path in ('/phongban', '/donvi', '/vitri', '/chucvu') or endpoint in ('departments.to_chuc', 'employees.dieuchuyen') %}
             {% call group('organization', 'Cơ cấu tổ chức', '▦', organization_active) %}
                 {{ link(url_for('departments.module', key='donvi'), '⌂', 'Đơn vị') }}
@@ -68,16 +69,16 @@
             {% set work_active = endpoint in ('attendance.workforce_shifts', 'attendance.overtime_requests', 'attendance.attendance_anomalies', 'operations.attendance_shifts', 'leave.nghiphep') %}
             {% call group('work', 'Lịch công và nghỉ', '◷', work_active) %}
                 {% if can_attendance %}
-                    {{ link(url_for('attendance.workforce_shifts'), '◴', 'Lịch và phân ca') }}
+                    {{ link(url_for('attendance.workforce_shifts'), '◴', 'Lịch và phân ca' if can_manage_shifts else ('Lịch ca công ty' if can_view_all_attendance else 'Ca cá nhân')) }}
                     {{ link(url_for('operations.attendance_shifts'), '◷', 'Chấm công theo ca') }}
                 {% endif %}
                 {% if can_attendance or has_permission('self.attendance') %}
-                    {{ link(url_for('attendance.overtime_requests'), '↗', 'Phê duyệt tăng ca' if can_attendance else 'Đăng ký tăng ca') }}
+                    {{ link(url_for('attendance.overtime_requests'), '↗', 'Quản lý tăng ca' if has_permission('overtime.approve') else 'Đăng ký tăng ca') }}
                 {% endif %}
                 {% if has_permission('leave.view_all') or has_permission('self.leave') %}
                     {{ link(url_for('leave.nghiphep'), '▧', 'Đơn nghỉ và quỹ phép') }}
                 {% endif %}
-                {% if attendance_admin %}
+                {% if has_permission('attendance.view_all') %}
                     {{ link(url_for('attendance.attendance_anomalies'), '!', 'Cảnh báo chấm công') }}
                 {% endif %}
             {% endcall %}

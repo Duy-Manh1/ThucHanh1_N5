@@ -562,8 +562,8 @@ def module(key):
 @bp.route("/to-chuc")
 @login_required
 def to_chuc():
-    if not has_permission("organization.manage"):
-        return redirect(url_for("dashboard.dashboard"))
+    if not has_permission("organization.view") and not has_permission("organization.manage"):
+        return "Bạn không có quyền xem sơ đồ tổ chức.", 403
     units = db.query(
         "SELECT MaDonVi,TenDonVi,MaDonViCha FROM DonVi WHERE TrangThai=N'Hoạt động' ORDER BY TenDonVi"
     )[1]

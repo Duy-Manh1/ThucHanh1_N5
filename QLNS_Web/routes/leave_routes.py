@@ -4,19 +4,27 @@ import math
 import config
 from database import db
 from utils.decorators import login_required
-from services.common_service import _safe_error, has_permission, is_manager
+from services.common_service import _safe_error, has_permission
 from services.attendance.attendance_service import today_vietnam
 from services.attendance.work_schedule import save_weekly_schedule
 from services.attendance.leave_service import (LEAVE_TYPES, _LEAVE_PENDING_DAYS, _create_leave_request, _leave_audit, _leave_days, _leave_notify, _leave_quota, _save_leave_quota, _update_leave_request, lock_leave_quota)
 
 bp = Blueprint('leave', __name__)
 
+HR_ROLE_CODES = {"NhanSuKeToan", "HR_ACCOUNTANT", "HR", "KeToan"}
+
+
+def _leave_review_prefix(role):
+    """HR requests go to an administrator; other roles go to HR."""
+    return "Chờ quản lý" if role in HR_ROLE_CODES else "Chờ nhân sự"
+
 
 @bp.route("/nghiphep", methods=["GET", "POST"])
 @login_required
 def nghiphep():
     leave_admin = has_permission("leave.view_all")
-    manager_role = is_manager()
+    if not leave_admin and not has_permission("self.leave"):
+        return "Bạn không có quyền truy cập nghỉ phép.", 403
     if request.method == "POST":
         try:
             action = request.form.get("action")
@@ -25,8 +33,6 @@ def nghiphep():
             policy = db.query("SELECT YeuCauQuanLy,YeuCauNhanSu FROM CauHinhNghiPhep WHERE Id=1")[
                 1
             ][0]
-            # The three-role model routes leave approvals to HR/Accounting.
-            require_manager, require_hr = False, True
             if action == "policy" and has_permission("leave.manage_policy"):
                 db.execute(
                     "UPDATE CauHinhNghiPhep SET YeuCauQuanLy=0,YeuCauNhanSu=1 WHERE Id=1",
@@ -105,13 +111,15 @@ def nghiphep():
                     raise ValueError("Lịch cần có ít nhất một ngày làm việc.")
                 save_weekly_schedule(employee_id, days, today_vietnam())
                 flash("Đã lưu lịch làm việc theo tuần.", "success")
-            elif action == "read_notice" and not leave_admin:
+            elif action == "read_notice" and has_permission("self.leave"):
                 db.execute(
                     "UPDATE ThongBaoNghiPhep SET DaDoc=1 WHERE MaTB=? AND MaNV=?",
                     (request.form["id"], own_id),
                 )
             elif action == "submit":
-                employee_id = int(request.form["MaNV"] if leave_admin else own_id)
+                if not has_permission("self.leave") or not own_id:
+                    raise ValueError("Tài khoản cần được liên kết với hồ sơ nhân viên để gửi đơn nghỉ.")
+                employee_id = own_id
                 start, end = (
                     date.fromisoformat(request.form["TuNgay"]),
                     date.fromisoformat(request.form["DenNgay"]),
@@ -148,18 +156,7 @@ def nghiphep():
                         raise ValueError(
                             f"Quỹ phép năm còn {max(0, available):g} ngày, không đủ cho yêu cầu {days} ngày."
                         )
-                manager = db.scalar(
-                    "SELECT MaQuanLy FROM QuanLyTrucTiep WHERE MaNV=?", (employee_id,)
-                )
-                if require_manager and not manager:
-                    raise ValueError(
-                        "Chưa gán quản lý trực tiếp cho nhân viên; quản trị viên cần cấu hình trước khi gửi đơn."
-                    )
-                state = (
-                    "Chờ quản lý"
-                    if require_manager
-                    else ("Chờ nhân sự" if require_hr else "Đã duyệt")
-                )
+                state = _leave_review_prefix(session["user"].get("role"))
                 leave_id = _create_leave_request(
                     employee_id, start, end, days, reason, leave_type, state, actor
                 )
@@ -168,12 +165,6 @@ def nghiphep():
                     leave_id,
                     f"Đơn nghỉ {start}–{end} đã được gửi; trạng thái: {state}.",
                 )
-                if state == "Chờ quản lý":
-                    _leave_notify(
-                        manager,
-                        leave_id,
-                        f"Có đơn nghỉ phép của nhân viên cần bạn xem xét ({start}–{end}).",
-                    )
                 flash("Đã gửi đơn nghỉ phép.", "success")
             elif action in ("approve", "reject"):
                 leave_id = int(request.form["id"])
@@ -184,7 +175,7 @@ def nghiphep():
                             raise ValueError("Không tìm thấy đơn nghỉ phép.")
                         lock_leave_quota(tx, employee_id)
                     item = tx.query(
-                        "SELECT p.MaNV,p.TrangThai,p.TuNgay,p.DenNgay,p.SoNgay,p.NgayCuTu,p.NgayCuDen,p.SoNgayCu,p.LoaiCu,q.MaQuanLy,p.LoaiNghi FROM NghiPhep p WITH (UPDLOCK,HOLDLOCK) LEFT JOIN QuanLyTrucTiep q ON q.MaNV=p.MaNV WHERE p.MaNP=?",
+                        "SELECT MaNV,TrangThai,TuNgay,DenNgay,SoNgay,NgayCuTu,NgayCuDen,SoNgayCu,LoaiCu,LoaiNghi FROM NghiPhep WITH (UPDLOCK,HOLDLOCK) WHERE MaNP=?",
                         (leave_id,),
                     )[1]
                     if not item:
@@ -199,17 +190,19 @@ def nghiphep():
                         "Chờ nhân sự thay đổi",
                     ):
                         raise ValueError("Đơn không còn ở trạng thái chờ duyệt.")
-                    is_direct_manager = (
-                        manager_role and own_id and item[0][9] == own_id
-                    )
+                    if own_id and employee_id == own_id:
+                        raise ValueError("Bạn không thể duyệt hoặc từ chối đơn nghỉ của chính mình.")
                     is_hr_reviewer = has_permission("leave.approve_hr")
-                    if old_state.startswith("Chờ quản lý") and not (is_direct_manager or is_hr_reviewer):
-                        raise ValueError("Chỉ nhân sự/kế toán được xử lý bước duyệt này.")
-                    if old_state.startswith("Chờ nhân sự") and not is_hr_reviewer:
-                        raise ValueError("Đơn đang chờ bước nhân sự.")
-                    if not (is_direct_manager or is_hr_reviewer):
-                        raise ValueError("Bạn không có quyền xử lý đơn này.")
-                    if action == "approve" and not old_state.endswith("hủy") and item[0][10] == "Phép năm":
+                    is_admin_reviewer = has_permission("leave.approve_admin")
+                    requester_is_hr = bool(tx.scalar(
+                        "SELECT COUNT(*) FROM TaiKhoan WHERE MaNV=? AND MaVaiTro=2 AND TrangThai=1",
+                        (employee_id,),
+                    ))
+                    if requester_is_hr and not is_admin_reviewer:
+                        raise ValueError("Chỉ quản trị viên được duyệt đơn của nhân sự/kế toán.")
+                    if not requester_is_hr and not is_hr_reviewer:
+                        raise ValueError("Chỉ nhân sự/kế toán được duyệt đơn của nhân viên.")
+                    if action == "approve" and not old_state.endswith("hủy") and item[0][9] == "Phép năm":
                         allocated, carry, used, pending = _leave_quota(employee_id, item[0][2].year, database=tx)
                         if used + pending > allocated + carry:
                             raise ValueError("Các đơn đang vượt quỹ phép năm. Hãy đối soát quỹ và các đơn chờ trước khi duyệt.")
@@ -238,38 +231,6 @@ def nghiphep():
                             f"Đơn nghỉ {item[0][2]}–{item[0][3]} bị từ chối. {request.form.get('PhanHoi', '').strip()[:300]}",
                             database=tx,
                         )
-                    elif old_state.startswith("Chờ quản lý"):
-                        stem = (
-                            "hủy"
-                            if "hủy" in old_state
-                            else ("thay đổi" if "thay đổi" in old_state else "")
-                        )
-                        new_state = (
-                            ("Chờ nhân sự " + stem).strip()
-                            if require_hr and is_direct_manager
-                            else ("Đã hủy" if stem == "hủy" else "Đã duyệt")
-                        )
-                        tx.execute(
-                            "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
-                        )
-                        if new_state.startswith("Chờ nhân sự"):
-                            _leave_notify(
-                                employee_id, leave_id, "Quản lý đã duyệt; đơn đang chờ nhân sự.",
-                                database=tx,
-                            )
-                        else:
-                            tx.execute(
-                                "UPDATE NghiPhep SET NgayCuTu=NULL,NgayCuDen=NULL,SoNgayCu=NULL,LoaiCu=NULL WHERE MaNP=?",
-                                (leave_id,),
-                            )
-                            _leave_notify(
-                                employee_id,
-                                leave_id,
-                                "Đơn nghỉ đã được hủy."
-                                if new_state == "Đã hủy"
-                                else "Đơn nghỉ đã được duyệt.",
-                                database=tx,
-                            )
                     else:
                         new_state = "Đã hủy" if "hủy" in old_state else "Đã duyệt"
                         tx.execute(
@@ -281,7 +242,7 @@ def nghiphep():
                             leave_id,
                             "Đơn nghỉ đã được hủy."
                             if new_state == "Đã hủy"
-                            else "Đơn nghỉ đã được nhân sự duyệt.",
+                            else "Yêu cầu nghỉ phép đã được duyệt.",
                             database=tx,
                         )
                     _leave_audit(
@@ -338,12 +299,7 @@ def nghiphep():
                             "UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id)
                         )
                     elif old_state == "Đã duyệt":
-                        manager = tx.scalar(
-                            "SELECT MaQuanLy FROM QuanLyTrucTiep WHERE MaNV=?", (employee_id,)
-                        )
-                        new_state = (
-                            "Chờ quản lý hủy" if require_manager and manager else "Chờ nhân sự hủy"
-                        )
+                        new_state = _leave_review_prefix(session["user"].get("role")) + " hủy"
                     else:
                         raise ValueError("Đơn này không thể rút hoặc hủy ở trạng thái hiện tại.")
                     tx.execute("UPDATE NghiPhep SET TrangThai=? WHERE MaNP=?", (new_state, leave_id))
@@ -361,13 +317,6 @@ def nghiphep():
                         employee_id, leave_id, f"Yêu cầu rút/hủy đơn đang ở trạng thái {new_state}.",
                         database=tx,
                     )
-                    if new_state == "Chờ quản lý hủy":
-                        _leave_notify(
-                            manager,
-                            leave_id,
-                            f"Có yêu cầu hủy đơn đã duyệt ({start}–{end}) cần bạn xem xét.",
-                            database=tx,
-                        )
                 flash("Đã ghi nhận yêu cầu rút/hủy đơn.", "success")
             elif action == "change":
                 leave_id = int(request.form["id"])
@@ -413,16 +362,7 @@ def nghiphep():
                         )
                 if len(reason) > 255:
                     raise ValueError("Lý do nghỉ tối đa 255 ký tự.")
-                manager = db.scalar(
-                    "SELECT MaQuanLy FROM QuanLyTrucTiep WHERE MaNV=?", (employee_id,)
-                )
-                if require_manager and not manager:
-                    raise ValueError("Chưa gán quản lý trực tiếp cho nhân viên.")
-                state = (
-                    "Chờ quản lý thay đổi"
-                    if require_manager
-                    else ("Chờ nhân sự thay đổi" if require_hr else "Đã duyệt")
-                )
+                state = _leave_review_prefix(session["user"].get("role")) + " thay đổi"
                 _update_leave_request(
                     leave_id,
                     employee_id,
@@ -444,10 +384,6 @@ def nghiphep():
                     leave_id,
                     f"Đã ghi nhận yêu cầu thay đổi ngày nghỉ; trạng thái: {state}.",
                 )
-                if state.startswith("Chờ quản lý"):
-                    _leave_notify(
-                        manager, leave_id, "Có yêu cầu thay đổi ngày nghỉ cần bạn xem xét."
-                    )
                 flash("Đã gửi yêu cầu thay đổi ngày nghỉ.", "success")
             else:
                 raise ValueError("Thao tác nghỉ phép không hợp lệ hoặc bạn không đủ quyền.")
@@ -464,30 +400,15 @@ def nghiphep():
             + " ORDER BY HoTen"
         )[1]
         cols, rows = db.query(
-            "SELECT p.MaNP,n.HoTen,p.TuNgay,p.DenNgay,p.SoNgay,p.LoaiNghi,p.LyDo,p.TrangThai,p.PhanHoi FROM NghiPhep p JOIN NhanVien n ON n.MaNV=p.MaNV"
+            "SELECT p.MaNP,n.HoTen,p.TuNgay,p.DenNgay,p.SoNgay,p.LoaiNghi,p.LyDo,p.TrangThai,p.PhanHoi,p.MaNV,COALESCE((SELECT TOP 1 t.MaVaiTro FROM TaiKhoan t WHERE t.MaNV=p.MaNV AND t.TrangThai=1 ORDER BY t.MaTK),0) FROM NghiPhep p JOIN NhanVien n ON n.MaNV=p.MaNV"
             + (" WHERE 1=1" + flt if flt else "")
             + " ORDER BY p.MaNP DESC"
         )
-        manager_rows = (
-            db.query(
-                "SELECT p.MaNP,n.HoTen,p.TuNgay,p.DenNgay,p.SoNgay,p.LoaiNghi,p.LyDo,p.TrangThai,p.PhanHoi FROM NghiPhep p JOIN NhanVien n ON n.MaNV=p.MaNV JOIN QuanLyTrucTiep q ON q.MaNV=p.MaNV WHERE q.MaQuanLy=? AND p.TrangThai LIKE N'Chờ quản lý%' ORDER BY p.MaNP DESC",
-                (own_id,),
-            )[1]
-            if manager_role and own_id
-            else []
-        )
+        manager_rows = []
         if leave_admin:
             manager_map = {
                 row[0]: row[1]
                 for row in db.query("SELECT MaNV,MaQuanLy FROM QuanLyTrucTiep", ())[1]
-            }
-        elif manager_role and own_id:
-            manager_map = {
-                row[0]: row[1]
-                for row in db.query(
-                    "SELECT MaNV,MaQuanLy FROM QuanLyTrucTiep WHERE MaQuanLy=? OR MaNV=?",
-                    (own_id, own_id),
-                )[1]
             }
         else:
             manager_map = (
@@ -567,6 +488,9 @@ def nghiphep():
         cols=cols,
         rows=rows,
         admin=leave_admin,
+        can_manage_leave=has_permission("leave.manage_policy"),
+        can_approve_hr=has_permission("leave.approve_hr"),
+        can_approve_admin=has_permission("leave.approve_admin"),
         manager_rows=manager_rows,
         manager_map=manager_map,
         schedules=schedules,

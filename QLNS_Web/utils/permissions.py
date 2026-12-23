@@ -78,6 +78,7 @@ ROLE_PERMISSIONS = {
         "self.leave",
         "self.payroll",
         "self.profile",
+        "organization.view",
         "kpi.view_own",
         "kpi.update_own",
     },
@@ -137,6 +138,68 @@ def role_can(role, permission):
     }
     if permission.startswith("contracts."):
         return permission in contract_permissions.get(role, set())
+    leave_permissions = {
+        "QuanTri": {
+            "self.leave",
+            "leave.view_all",
+            "leave.approve_admin",
+        },
+        "NhanSuKeToan": {
+            "self.leave",
+            "leave.view_all",
+            "leave.approve_hr",
+            "leave.manage_policy",
+            "leave.manage_quota",
+            "leave.manage_schedule",
+            "leave.export_all",
+        },
+        "NhanVien": {"self.leave"},
+    }
+    if permission == "self.leave" or permission.startswith("leave."):
+        return permission in leave_permissions.get(role, set())
+    attendance_permissions = {
+        "QuanTri": {
+            "self.attendance",
+            "attendance.view_all",
+            "attendance.export_all",
+            "overtime.approve",
+        },
+        "NhanSuKeToan": {
+            "self.attendance",
+            "attendance.view_all",
+            "attendance.export_all",
+            "attendance.manage",
+            "attendance.correct",
+            "overtime.approve",
+        },
+        "NhanVien": {"self.attendance"},
+    }
+    if permission == "self.attendance" or permission.startswith("attendance.") or permission.startswith("overtime."):
+        return permission in attendance_permissions.get(role, set())
+    kpi_permissions = {
+        "QuanTri": {
+            "kpi.view_all",
+            "kpi.update_own",
+            "kpi.manage",
+            "kpi.confirm",
+            "kpi.bonus_policy",
+        },
+        "NhanSuKeToan": {
+            "kpi.view_all",
+            "kpi.update_own",
+            "kpi.manage",
+            "kpi.assign",
+            "kpi.score",
+        },
+        "NhanVien": {
+            "kpi.view_own",
+            "kpi.update_own",
+        },
+    }
+    if permission.startswith("kpi."):
+        return permission in kpi_permissions.get(role, set())
+    if permission == "organization.view":
+        return role in {"QuanTri", "NhanSuKeToan", "NhanVien"}
     grants = ROLE_PERMISSIONS.get(role, set())
     return "*" in grants or permission in grants
 
@@ -148,5 +211,5 @@ def module_permission(key, action="view"):
         return None
     action_name = {"add": "create", "update": "edit", "delete": "delete"}.get(action, action)
     if area == "organization":
-        return "organization.manage"
+        return "organization.view" if action_name == "view" else "organization.manage"
     return f"{area}.{action_name}"

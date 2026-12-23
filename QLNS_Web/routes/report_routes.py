@@ -278,11 +278,14 @@ def export(key):
         )
         filename = "hop_dong_mau"
     elif key == "attendance":
+        can_export_all_attendance = has_permission("attendance.export_all")
+        if not can_export_all_attendance and not has_permission("self.attendance_export"):
+            return "Bạn không có quyền xuất dữ liệu chấm công.", 403
         try:
             selected_day = date.fromisoformat(request.args.get("date", today_vietnam().isoformat()))
         except ValueError:
             return "Ngày xuất chấm công không hợp lệ.", 400
-        if admin():
+        if can_export_all_attendance:
             cols, rows = db.query(
                 "SELECT n.HoTen AS [Nhân viên],c.Ngay AS [Ngày],c.GioVao AS [Giờ vào],c.GioRa AS [Giờ ra],c.TrangThai AS [Trạng thái] FROM ChamCong c JOIN NhanVien n ON n.MaNV=c.MaNV WHERE c.Ngay=? ORDER BY n.HoTen",
                 (selected_day,),

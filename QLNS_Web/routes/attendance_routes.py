@@ -12,7 +12,7 @@ from time import time as unix_time
 from config import FACE_MATCH_THRESHOLD
 from database import db
 from utils.decorators import login_required
-from services.common_service import _parse_iso_date, _safe_error, admin, has_permission
+from services.common_service import _parse_iso_date, _safe_error, has_permission
 from services.attendance.work_schedule import expected_days_cte
 from services.attendance.leave_service import _leave_days
 from services.attendance.leave_service import EFFECTIVE_LEAVE_SQL
@@ -24,7 +24,11 @@ from services.ai.attendance_anomaly_service import load_attendance_anomalies
 bp = Blueprint('attendance', __name__)
 
 def attendance_manager():
-    return admin() or has_permission("attendance.manage")
+    return has_permission("attendance.view_all")
+
+
+def attendance_correction_manager():
+    return has_permission("attendance.correct")
 
 
 @bp.get("/chamcong/bat-thuong")
@@ -101,8 +105,8 @@ def ai_explain_attendance_anomalies():
 @bp.route("/api/chamcong/face/delete", methods=["POST"])
 @login_required
 def face_delete():
-    if admin():
-        return jsonify(error="Quản lý mẫu khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
+    if not has_permission("self.attendance"):
+        return jsonify(error="Tài khoản này không có quyền quản lý mẫu khuôn mặt cá nhân."), 403
     data = request.get_json(silent=True) or {}
     if not valid_face_csrf():
         return jsonify(error="Phiên làm việc hết hạn. Hãy tải lại trang."), 400
@@ -128,8 +132,8 @@ def face_delete():
 @bp.route("/api/chamcong/face/challenge", methods=["POST"])
 @login_required
 def face_challenge():
-    if admin() or not has_permission("self.attendance"):
-        return jsonify(error="Chấm công khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
+    if not has_permission("self.attendance"):
+        return jsonify(error="Chấm công khuôn mặt cần tài khoản đã gắn với hồ sơ nhân viên."), 403
     if not valid_face_csrf():
         return jsonify(error="Phiên làm việc hết hạn. Hãy tải lại trang."), 400
     own_id = int(session.get("user", {}).get("manv") or 0)
@@ -233,7 +237,7 @@ def workforce_shifts():
                     else "Đã từ chối đề nghị đổi ca.",
                     "success",
                 )
-            elif action in ("swap_approve", "swap_admin_reject") and attendance_manager():
+            elif action in ("swap_approve", "swap_manager_reject") and has_permission("attendance.manage"):
                 swap_id = int(request.form["MaYeuCau"])
                 swap = db.query(
                     "SELECT s.MaPhanCaA,s.MaPhanCaB,s.TrangThai,a.MaNV,a.Ngay,a.MaCa,COALESCE(a.GioBatDauOverride,ca.GioBatDau),COALESCE(a.GioKetThucOverride,ca.GioKetThuc),CASE WHEN a.GioBatDauOverride IS NOT NULL OR a.GioKetThucOverride IS NOT NULL THEN CASE WHEN COALESCE(a.GioKetThucOverride,ca.GioKetThuc)<COALESCE(a.GioBatDauOverride,ca.GioBatDau) THEN 1 ELSE 0 END ELSE ca.QuaDem END,b.MaNV,b.MaCa,COALESCE(b.GioBatDauOverride,cb.GioBatDau),COALESCE(b.GioKetThucOverride,cb.GioKetThuc),CASE WHEN b.GioBatDauOverride IS NOT NULL OR b.GioKetThucOverride IS NOT NULL THEN CASE WHEN COALESCE(b.GioKetThucOverride,cb.GioKetThuc)<COALESCE(b.GioBatDauOverride,cb.GioBatDau) THEN 1 ELSE 0 END ELSE cb.QuaDem END FROM YeuCauDoiCa s JOIN PhanCaNhanVien a ON a.MaPhanCa=s.MaPhanCaA JOIN CaLamViec ca ON ca.MaCa=a.MaCa JOIN PhanCaNhanVien b ON b.MaPhanCa=s.MaPhanCaB JOIN CaLamViec cb ON cb.MaCa=b.MaCa WHERE s.MaYeuCau=? AND s.TrangThai=N'Chờ duyệt'",
@@ -243,7 +247,7 @@ def workforce_shifts():
                     raise ValueError("Yêu cầu không còn hợp lệ hoặc ca đã qua ngày làm.")
                 row = swap[0]
                 reason = request.form.get("LyDo", "").strip()[:500]
-                if action == "swap_admin_reject" and not reason:
+                if action == "swap_manager_reject" and not reason:
                     raise ValueError("Hãy ghi lý do từ chối đổi ca.")
                 if action == "swap_approve":
                     _validate_employee_shift_assignment(
@@ -285,7 +289,7 @@ def workforce_shifts():
                             row[0],
                             row[1],
                             actor,
-                            reason or "Quản trị viên duyệt đổi ca",
+                            reason or "Nhân sự/Kế toán duyệt đổi ca",
                             swap_id,
                             swap_id,
                             actor,
@@ -299,7 +303,7 @@ def workforce_shifts():
                     )
                 flash("Đã xử lý yêu cầu đổi ca.", "success")
             elif (
-                action in ("shift", "toggle_shift", "assign", "assign_group", "holiday") and attendance_manager()
+                action in ("shift", "toggle_shift", "assign", "assign_group", "holiday") and has_permission("attendance.manage")
             ):
                 if action == "shift":
                     name = request.form.get("TenCa", "").strip()
@@ -440,7 +444,8 @@ def workforce_shifts():
         swap_mine=swap_mine,
         swap_targets=swap_targets,
         own_id=own_id,
-        admin=attendance_manager(),
+        can_view_all_attendance=attendance_manager(),
+        can_manage_shifts=has_permission("attendance.manage"),
         today=today_vietnam().isoformat(),
     )
 
@@ -468,15 +473,17 @@ def chamcong():
     period_end = date(report_year + (report_month == 12), report_month % 12 + 1, 1)
     face_csrf = session.setdefault("face_csrf", secrets.token_urlsafe(32))
     if request.method == "POST":
-        manv = request.form.get("MaNV") if attendance_manager() else session["user"].get("manv")
+        manv = session["user"].get("manv")
         action = request.form.get("action")
-        source = "admin" if attendance_manager() else "manual"
+        source = "manual"
         try:
+            if action in ("in", "out") and not has_permission("self.attendance"):
+                raise ValueError("Tài khoản này không có quyền tự chấm công.")
             if action in ("in", "out") and not manv:
                 raise ValueError("Tài khoản chưa gắn với nhân viên nào, hãy liên hệ quản trị viên.")
             if action == "update_status":
-                if not attendance_manager():
-                    raise ValueError("Chỉ quản trị viên mới được sửa trạng thái chấm công.")
+                if not attendance_correction_manager():
+                    raise ValueError("Chỉ nhân sự/kế toán được điều chỉnh trạng thái chấm công.")
                 status = request.form.get("TrangThai", "").strip()
                 if status not in ("Đi làm", "Đi muộn", "Nghỉ phép", "Nghỉ không phép"):
                     raise ValueError("Trạng thái chấm công không hợp lệ.")
@@ -497,7 +504,7 @@ def chamcong():
                         raise ValueError("Không tìm thấy bản ghi chấm công.")
                     _audit_attendance(
                         manv_,
-                        "admin",
+                        "manual",
                         "edit_status",
                         "updated",
                         int(request.form.get("id")),
@@ -509,7 +516,7 @@ def chamcong():
                         manv_,
                         int(request.form.get("id")),
                         "correction",
-                        "admin",
+                        "manual",
                         "updated",
                         session["user"]["user"],
                         f"Trạng thái: {old_status} -> {status}",
@@ -530,8 +537,8 @@ def chamcong():
                     url_for("attendance.chamcong", date=request.form.get("date", today.isoformat()))
                 )
             if action == "delete":
-                if not attendance_manager():
-                    raise ValueError("Chỉ quản trị viên mới được xóa bản ghi chấm công.")
+                if not attendance_correction_manager():
+                    raise ValueError("Chỉ nhân sự/kế toán được xóa bản ghi chấm công.")
                 existing = db.query(
                     "SELECT MaNV,Ngay,TrangThai FROM ChamCong WHERE MaCC=?",
                     (request.form["id"],),
@@ -548,19 +555,19 @@ def chamcong():
                     )
                     _audit_attendance(
                         existing[0][0],
-                        "admin",
+                        "manual",
                         "delete",
                         "deleted",
                         int(request.form["id"]),
                         actor=session["user"]["user"],
                         database=tx,
-                        detail="Quản trị viên xóa bản ghi",
+                        detail="Nhân sự/Kế toán xóa bản ghi theo quy trình điều chỉnh công",
                     )
                     _record_attendance_event(
                         existing[0][0],
                         None,
                         "delete",
-                        "admin",
+                        "manual",
                         "deleted",
                         session["user"]["user"],
                         f"Xóa dòng tổng hợp ngày {existing[0][1]}",
@@ -581,8 +588,8 @@ def chamcong():
                     url_for("attendance.chamcong", date=request.form.get("date", today.isoformat()))
                 )
             if action == "resolve_complaint":
-                if not attendance_manager():
-                    raise ValueError("Chỉ quản trị viên được xử lý khiếu nại.")
+                if not attendance_correction_manager():
+                    raise ValueError("Chỉ nhân sự/kế toán được xử lý khiếu nại.")
                 complaint_id = int(request.form.get("MaKN", ""))
                 resolution = request.form.get("PhanHoi", "").strip()
                 status = request.form.get("TrangThai", "").strip()
@@ -618,8 +625,8 @@ def chamcong():
                     )
                 return redirect(url_for("attendance.chamcong", date=complaint_day.isoformat()))
             if action == "complaint":
-                if attendance_manager():
-                    raise ValueError("Nhân viên gửi khiếu nại bằng tài khoản của mình.")
+                if not has_permission("self.attendance") or not manv:
+                    raise ValueError("Hãy gửi khiếu nại bằng tài khoản cá nhân đã gắn với hồ sơ nhân viên.")
                 exception_type = request.form.get("LoaiNgoaiLe", "")
                 detail = request.form.get("NoiDung", "").strip()
                 if exception_type not in (
@@ -645,11 +652,11 @@ def chamcong():
                     actor=session["user"]["user"],
                     detail=reason,
                 )
-                flash("Đã gửi khiếu nại chấm công để quản trị viên xem xét.", "success")
+                flash("Đã gửi khiếu nại chấm công để nhân sự/kế toán xem xét.", "success")
                 return redirect(url_for("attendance.chamcong", date=complaint_day.isoformat()))
             if action not in ("in", "out"):
                 raise ValueError("Thao tác chấm công không hợp lệ.")
-            if not attendance_manager() and (
+            if (
                 not request.form.get("LyDo") or len(request.form.get("LyDo", "").strip()) < 5
             ):
                 raise ValueError("Hãy nhập lý do khi dùng chấm công dự phòng.")
@@ -698,7 +705,7 @@ def chamcong():
             (selected_day, focused_employee) if focused_employee else (selected_day,),
         )
         current_employee = None
-        if not attendance_manager() and session["user"].get("manv"):
+        if session["user"].get("manv"):
             current_employee_rows = db.query(
                 "SELECT HoTen,ISNULL(MaNVHT,CAST(MaNV AS NVARCHAR(10))) FROM NhanVien WHERE MaNV=?",
                 (session["user"]["manv"],),
@@ -706,7 +713,7 @@ def chamcong():
             current_employee = current_employee_rows[0] if current_employee_rows else None
         own_attendance = None
         own_hours = 0
-        if not attendance_manager() and session["user"].get("manv"):
+        if session["user"].get("manv"):
             own_id = int(session["user"]["manv"])
             own_work_date = _attendance_work_date(own_id, clock_now)
             summary_row = db.query(
@@ -802,7 +809,7 @@ def chamcong():
     has_photo = False
     has_face = False
     has_current_face = False
-    if not attendance_manager():
+    if session["user"].get("manv"):
         manv = session["user"].get("manv")
         if manv:
             has_face = bool(
@@ -819,7 +826,7 @@ def chamcong():
                 ))
     complaints = []
     complaint_shifts = {}
-    if attendance_manager():
+    if attendance_correction_manager():
         complaints = db.query("""SELECT k.MaKN,k.MaNV,n.HoTen,k.Ngay,k.NoiDung,k.TaoLuc
             FROM KhieuNaiChamCong k JOIN NhanVien n ON n.MaNV=k.MaNV
             WHERE k.TrangThai=N'Chờ xử lý' ORDER BY k.TaoLuc""")[1]
@@ -843,7 +850,8 @@ def chamcong():
         selected_day=selected_day,
         focused_employee=focused_employee,
         focused_name=focused_name,
-        admin=attendance_manager(),
+        can_view_all_attendance=attendance_manager(),
+        can_adjust_attendance=attendance_correction_manager(),
         face_csrf=face_csrf,
         camera_mode=camera_mode,
         face_encryption_ready=bool(config.FACE_ENCRYPTION_KEY),
@@ -875,7 +883,7 @@ def chamcong():
             "SELECT Ngay,NoiDung,TrangThai,PhanHoi FROM KhieuNaiChamCong WHERE MaNV=? ORDER BY TaoLuc DESC",
             (session["user"].get("manv") or -1,),
         )[1]
-        if not attendance_manager()
+        if has_permission("self.attendance")
         else [],
     )
 
@@ -883,8 +891,8 @@ def chamcong():
 @bp.route("/api/chamcong/face/enroll", methods=["POST"])
 @login_required
 def face_enroll():
-    if admin():
-        return jsonify(error="Đăng ký khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
+    if not has_permission("self.attendance"):
+        return jsonify(error="Tài khoản này không có quyền đăng ký khuôn mặt cá nhân."), 403
     if config.FACE_ATTENDANCE_MODE == "camera":
         return jsonify(error="Chế độ chấm công qua camera không dùng mẫu nhận diện."), 409
     data, error = face_payload()
@@ -956,11 +964,8 @@ def overtime_requests():
             action = request.form.get("action")
             actor = session["user"]["user"]
             if action == "request":
-                # Requests are always submitted by the signed-in employee.
-                # Administrative accounts may only review requests, even if
-                # they forge a POST containing an employee ID.
-                if attendance_manager():
-                    raise ValueError("Tài khoản quản trị chỉ được phê duyệt yêu cầu tăng ca.")
+                if not has_permission("self.attendance"):
+                    raise ValueError("Tài khoản này không có quyền đăng ký tăng ca cá nhân.")
                 employee_id = int(session["user"].get("manv") or 0)
                 start = datetime.fromisoformat(request.form.get("BatDau", ""))
                 end = datetime.fromisoformat(request.form.get("KetThuc", ""))
@@ -991,7 +996,7 @@ def overtime_requests():
                     (overtime_id, actor, reason),
                 )
                 flash("Đã gửi yêu cầu tăng ca để người có quyền phê duyệt.", "success")
-            elif action in ("approve", "reject") and attendance_manager():
+            elif action in ("approve", "reject") and has_permission("overtime.approve"):
                 overtime_id = int(request.form["MaYeuCau"])
                 response = request.form.get("PhanHoi", "").strip()[:500]
                 status = "Đã duyệt" if action == "approve" else "Từ chối"
@@ -1016,7 +1021,7 @@ def overtime_requests():
                     ),
                 )
                 flash("Đã cập nhật kết quả yêu cầu tăng ca.", "success")
-            elif action == "confirm" and attendance_manager():
+            elif action == "confirm" and has_permission("overtime.approve"):
                 overtime_id = int(request.form["MaYeuCau"])
                 request_row = db.query(
                     "SELECT MaNV,BatDau,KetThuc,SoGio,TrangThai FROM TangCaYeuCau WHERE MaYeuCau=?",
@@ -1080,8 +1085,9 @@ def overtime_requests():
     return render_template(
         "overtime/overtime.html",
         rows=rows,
-        admin=attendance_manager(),
-        can_request=not attendance_manager(),
+        can_view_all_attendance=attendance_manager(),
+        can_approve_overtime=has_permission("overtime.approve"),
+        can_request=has_permission("self.attendance"),
         own_id=session["user"].get("manv"),
         now=now_vietnam(),
     )
@@ -1090,8 +1096,8 @@ def overtime_requests():
 @bp.route("/api/chamcong/face/scan", methods=["POST"])
 @login_required
 def face_scan():
-    if admin() or not has_permission("self.attendance"):
-        return jsonify(error="Chấm công bằng khuôn mặt chỉ dành cho tài khoản nhân viên."), 403
+    if not has_permission("self.attendance"):
+        return jsonify(error="Chấm công bằng khuôn mặt cần tài khoản đã gắn với hồ sơ nhân viên."), 403
     camera_mode = config.FACE_ATTENDANCE_MODE == "camera"
     source = "camera" if camera_mode else "face"
     data, error = face_payload(require_embedding=not camera_mode)

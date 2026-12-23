@@ -62,6 +62,8 @@ def _save_evaluation(tx, evaluation_id, actor, *, confirm):
     employee_id, period_end, salary, status = evaluation[0]
     if status == "Đã xác nhận":
         raise ValueError("Kỳ KPI này đã được xác nhận.")
+    if confirm and status != "Đã chấm":
+        raise ValueError("Nhân sự/Kế toán cần chấm điểm KPI trước khi quản trị viên phê duyệt.")
 
     details = tx.query(
         "SELECT MaChiTiet,MucTieu,TrongSo,ThucTe,ChieuDanhGia FROM KPI_Chitiet WHERE MaDanhGia=?",
@@ -202,7 +204,7 @@ def dashboard():
                 flash("Đã cập nhật chỉ tiêu KPI; các kỳ đã giao giữ nguyên mục tiêu và trọng số đã chụp.", "success")
 
             elif action == "assign":
-                if not has_permission("kpi.manage"):
+                if not has_permission("kpi.assign"):
                     return "Bạn không có quyền gán KPI.", 403
                 period_key = (request.form.get("Ky") or "").strip()[:20]
                 start = date.fromisoformat(request.form.get("TuNgay", ""))
@@ -294,7 +296,7 @@ def dashboard():
                 feedback = (request.form.get("YKienPhanHoi") or "").strip()[:500]
                 if not feedback:
                     raise ValueError("Hãy ghi nội dung cần nhân viên cập nhật.")
-                db.execute("SET XACT_ABORT ON; BEGIN TRAN; UPDATE KPI_Danhgia SET TrangThai=?,DiemTong=NULL,YKienPhanHoi=? WHERE MaDanhGia=? AND TrangThai<>?; IF @@ROWCOUNT<>1 THROW 51025,\x27Evaluation already confirmed or unavailable.\x27,1; UPDATE KPI_Chitiet SET TyLe=NULL WHERE MaDanhGia=?; COMMIT", ("Đang thực hiện", feedback, evaluation_id, "Đã xác nhận", evaluation_id))
+                db.execute("SET XACT_ABORT ON; BEGIN TRAN; UPDATE KPI_Danhgia SET TrangThai=?,DiemTong=NULL,YKienPhanHoi=? WHERE MaDanhGia=? AND TrangThai=?; IF @@ROWCOUNT<>1 THROW 51025,\x27KPI must be scored before review.\x27,1; UPDATE KPI_Chitiet SET TyLe=NULL WHERE MaDanhGia=?; COMMIT", ("Đang thực hiện", feedback, evaluation_id, "Đã chấm", evaluation_id))
                 flash("Đã trả KPI cho nhân viên cập nhật.", "success")
 
             elif action == "revoke":
@@ -311,7 +313,7 @@ def dashboard():
             elif action in ("score", "confirm"):
                 if action == "confirm" and not has_permission("kpi.confirm"):
                     return "Bạn không có quyền xác nhận KPI.", 403
-                if not has_permission("kpi.score"):
+                if action == "score" and not has_permission("kpi.score"):
                     return "Bạn không có quyền chấm điểm KPI.", 403
                 evaluation_id = int(request.form.get("MaDanhGia", "0"))
                 actor = session["user"]["user"]
@@ -350,7 +352,7 @@ def dashboard():
             details.setdefault(int(row[1]), []).append(row)
     departments = db.query("SELECT MaPB,TenPB FROM PhongBan ORDER BY TenPB")[1] if can_view_all else []
     employees = db.query("SELECT MaNV,HoTen FROM NhanVien WHERE TrangThai=N'Đang làm' ORDER BY HoTen")[1] if can_view_all else []
-    policies = db.query("SELECT MaMuc,TuDiem,DenDiem,TenXepLoai,TyLeThuong FROM KPI_Thuong WHERE TrangThai=1 ORDER BY TuDiem")[1] if can_view_all else []
+    policies = db.query("SELECT MaMuc,TuDiem,DenDiem,TenXepLoai,TyLeThuong FROM KPI_Thuong WHERE TrangThai=1 ORDER BY TuDiem")[1] if has_permission("kpi.bonus_policy") else []
     try:
         report_month = int(request.args.get("report_month", date.today().month))
         report_year = int(request.args.get("report_year", date.today().year))
@@ -379,6 +381,6 @@ def dashboard():
         "SELECT COUNT(*),ISNULL(SUM(p.SoTien),0) FROM PayrollItem p WHERE p.Nam=? AND p.Thang=? AND p.KPIReviewId IS NOT NULL" + bonus_scope,
         monthly_bonus_params,
     )[1][0]
-    return render_template("kpi/kpi.html", can_view_all=can_view_all, can_manage=has_permission("kpi.manage"), can_update=has_permission("kpi.update_results") or has_permission("kpi.update_own"), can_score=has_permission("kpi.score"), can_confirm=has_permission("kpi.confirm"), can_policy=has_permission("kpi.bonus_policy"), metrics=metrics, evaluations=evaluations, details=details, departments=departments, employees=employees, policies=policies, report_month=report_month, report_year=report_year, report_summary=report_summary[0] if report_summary else (0, 0, 0, 0), leaderboard=leaderboard, department_report=department_report, monthly_bonus=monthly_bonus)
+    return render_template("kpi/kpi.html", can_view_all=can_view_all, can_manage=has_permission("kpi.manage"), can_assign=has_permission("kpi.assign"), can_update=has_permission("kpi.update_results") or has_permission("kpi.update_own"), own_id=own_id, can_score=has_permission("kpi.score"), can_confirm=has_permission("kpi.confirm"), can_policy=has_permission("kpi.bonus_policy"), metrics=metrics, evaluations=evaluations, details=details, departments=departments, employees=employees, policies=policies, report_month=report_month, report_year=report_year, report_summary=report_summary[0] if report_summary else (0, 0, 0, 0), leaderboard=leaderboard, department_report=department_report, monthly_bonus=monthly_bonus)
 
 

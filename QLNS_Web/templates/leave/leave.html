@@ -3,6 +3,20 @@
 {% block title %}Nghỉ phép · QLNS{% endblock %}
 
 {% block content %}
+    {% macro review_forms(row) %}
+        <div class="actions">
+            <form method="post">
+                <input type="hidden" name="id" value="{{ row[0] }}">
+                <button class="action-link" name="action" value="approve">{{ 'Duyệt hủy' if 'hủy' in row[7] else ('Duyệt thay đổi' if 'thay đổi' in row[7] else 'Duyệt') }}</button>
+            </form>
+            <form method="post">
+                <input type="hidden" name="id" value="{{ row[0] }}">
+                <input name="PhanHoi" maxlength="1000" placeholder="Lý do từ chối">
+                <button class="action-link danger-link" name="action" value="reject">Từ chối</button>
+            </form>
+        </div>
+    {% endmacro %}
+
     <div class="page-heading">
         <div>
             <span class="eyebrow blue">NGHIỆP VỤ</span>
@@ -11,7 +25,7 @@
         </div>
     </div>
 
-    {% if not admin %}
+    {% if has_permission('self.leave') %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -39,15 +53,6 @@
         <form method="post" class="data-form">
             <input type="hidden" name="action" value="submit">
             <div class="form-grid">
-                {% if admin %}
-                    <div class="field">
-                        <label for="leave-employee">Nhân viên *</label>
-                        <select id="leave-employee" name="MaNV" required>
-                            <option value="">-- Chọn nhân viên --</option>
-                            {% for p in people %}<option value="{{ p[0] }}">{{ p[1] }} ({{ p[2] }})</option>{% endfor %}
-                        </select>
-                    </div>
-                {% endif %}
                 <div class="field">
                     <label for="leave-type">Loại nghỉ *</label>
                     <select id="leave-type" name="LoaiNghi" required>
@@ -76,7 +81,7 @@
         </form>
     </div>
 
-    {% if not admin and notices %}
+    {% if has_permission('self.leave') and notices %}
         <div class="panel">
             <div class="panel-head">
                 <div>
@@ -150,21 +155,15 @@
         </div>
     {% endif %}
 
-    {% if admin %}
+    {% if can_manage_leave %}
         <div class="panel">
             <div class="panel-head">
                 <div>
-                    <h2>Cấu hình quy trình duyệt</h2>
-                    <p>Đơn nghỉ do vai trò Nhân sự/Kế toán duyệt. Nhân viên chỉ gửi và theo dõi đơn của mình.</p>
+                    <h2>Luồng duyệt theo vai trò</h2>
+                    <p>Đơn của Nhân viên và Quản trị viên chuyển đến Nhân sự/Kế toán; đơn của Nhân sự/Kế toán chuyển đến Quản trị viên. Người gửi không thể tự duyệt đơn của mình.</p>
                 </div>
             </div>
-            <form method="post" class="data-form">
-                <input type="hidden" name="action" value="policy">
-                <p>Luồng duyệt cố định theo ma trận 3 vai trò: chỉ Nhân sự/Kế toán duyệt.</p>
-                <div class="form-actions">
-                    <button class="btn secondary">Lưu quy trình</button>
-                </div>
-            </form>
+            <p>Quy trình này được áp dụng tự động theo vai trò tài khoản.</p>
         </div>
         <div class="panel">
             <div class="panel-head">
@@ -234,15 +233,17 @@
         </div>
         <div class="table-wrap"><table><thead><tr><th>Mã đơn</th>{% if admin %}<th>Nhân viên</th>{% endif %}<th>Từ ngày</th><th>Đến ngày</th><th>Số ngày</th><th>Loại nghỉ</th><th>Lý do</th><th>Trạng thái</th><th>Phản hồi</th><th>Thao tác</th></tr></thead><tbody>
             {% for row in rows %}
-                <tr id="leave-{{ row[0] }}"><td>{{ row[0] }}</td>{% if admin %}<td>{{ row[1] }}</td>{% endif %}<td>{{ row[2] }}</td><td>{{ row[3] }}</td><td>{{ row[4] }}</td><td>{{ row[5] }}</td><td>{{ row[6] or '—' }}</td><td>{{ row[7] }}</td><td>{{ row[8] or '—' }}</td><td>
-                    {% if admin %}
-                        {% if row[7].startswith("Chờ nhân sự") %}<div class="actions"><form method="post"><input type="hidden" name="id" value="{{ row[0] }}"><button class="action-link" name="action" value="approve">{{ 'Duyệt hủy' if 'hủy' in row[7] else ('Duyệt thay đổi' if 'thay đổi' in row[7] else 'Duyệt') }}</button></form><form method="post"><input type="hidden" name="id" value="{{ row[0] }}"><input name="PhanHoi" maxlength="1000" placeholder="Lý do từ chối"><button class="action-link danger-link" name="action" value="reject">Từ chối</button></form></div>{% endif %}
-                    {% elif row[7] in ("Chờ quản lý","Chờ nhân sự","Chờ quản lý thay đổi","Chờ nhân sự thay đổi","Chờ quản lý hủy","Chờ nhân sự hủy","Đã duyệt") %}
+                <tr id="leave-{{ row[0] }}"><td>{{ row[0] }}</td>{% if admin %}<td>{{ row[1] }}</td>{% endif %}<td>{{ row[2] }}</td><td>{{ row[3] }}</td><td>{{ row[4] }}</td><td>{{ row[5] }}</td><td>{{ row[6] or '—' }}</td><td>{{ 'Chờ quản trị viên' if row[7].startswith('Chờ') and row[10] == 2 else ('Chờ nhân sự' if row[7].startswith('Chờ') else row[7]) }}</td><td>{{ row[8] or '—' }}</td><td>
+                    {% if row[9] == own_id and has_permission('self.leave') and row[7] in ("Chờ quản lý","Chờ nhân sự","Chờ quản lý thay đổi","Chờ nhân sự thay đổi","Chờ quản lý hủy","Chờ nhân sự hủy","Đã duyệt") %}
                         <div class="actions">
                             <form method="post">
                                 <input type="hidden" name="id" value="{{ row[0] }}"><button class="action-link danger-link" name="action" value="withdraw">{{ 'Yêu cầu hủy' if row[7] == 'Đã duyệt' or 'hủy' in row[7] else 'Rút đơn' }}</button>
                             </form>
                         {% if row[7] in ("Chờ quản lý","Chờ nhân sự","Đã duyệt") %}<details><summary class="action-link">Thay đổi ngày</summary><form method="post" class="data-form"><input type="hidden" name="action" value="change"><input type="hidden" name="id" value="{{ row[0] }}"><label>Từ <input type="date" name="TuNgay" value="{{ row[2] }}" required></label><label>Đến <input type="date" name="DenNgay" value="{{ row[3] }}" required></label><select name="LoaiNghi">{% for leave_type in leave_types %}<option {% if leave_type == row[5] %}selected{% endif %}>{{ leave_type }}</option>{% endfor %}</select><input name="LyDo" value="{{ row[6] or '' }}" maxlength="255"><button class="action-link">Gửi thay đổi</button></form></details>{% endif %}</div>
+                    {% elif can_approve_hr and row[7].startswith("Chờ") and row[10] != 2 %}
+                        {{ review_forms(row) }}
+                    {% elif can_approve_admin and row[7].startswith("Chờ") and row[10] == 2 %}
+                        {{ review_forms(row) }}
                     {% endif %}
                     </td>
                 </tr>
